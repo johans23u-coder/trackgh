@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ght-'));
-Object.assign(process.env, { DATA_DIR: dir, ADMIN_USER: 'admin', ADMIN_PASSWORD: 'test-pass-123', SESSION_SECRET: 'x'.repeat(40), COOKIE_SECURE: '0', PORT: '0' });
+Object.assign(process.env, { BAN_FILE: path.join(dir, 'nginx', 'bans.conf'), BAN_RELOAD: '0', DATA_DIR: dir, ADMIN_USER: 'admin', ADMIN_PASSWORD: 'test-pass-123', SESSION_SECRET: 'x'.repeat(40), COOKIE_SECURE: '0', PORT: '0' });
 const { server } = require('../server.js');
 let base;
 const ORIGIN = 'https://garnishhunt.com';
@@ -39,6 +39,7 @@ test('events flow into overview, funnel, products, sources, searches, carts, liv
   const u = { id: '77', name: 'Rina', phone: '01711000000' };
   assert.equal((await send([
     { e: 'PageView', v: 'v1', s: 's1', p: '/', src: fb },
+    { e: 'Search', v: 'v1', s: 's1', p: '/', u, params: { search_string: 'Vitamin C' } },
     { e: 'ViewContent', v: 'v1', s: 's1', p: '/products/serum', params: { content_ids: ['36'], content_name: 'Vitamin C Serum', value: 1700 } },
     { e: 'AddToCart', v: 'v1', s: 's1', p: '/products/serum', u, params: { content_ids: ['36'], content_name: 'Vitamin C Serum', value: 1700, contents: [{ id: '36', quantity: 1, item_price: 1700 }] } },
     { e: 'CartSnapshot', v: 'v1', s: 's1', u, items: [{ id: '36', name: 'Vitamin C Serum', qty: 1, price: 1700, image: 'https://img.example.com/s.jpg' }] },
@@ -68,7 +69,10 @@ test('events flow into overview, funnel, products, sources, searches, carts, liv
   assert.equal(src.campaigns[0].name, 'Winter Sale · Serum video'); assert.equal(src.campaigns[0].revenue, 1760);
 
   const q = await (await get('/api/searches?range=today')).json();
-  assert.deepEqual(q[0], { ...q[0], q: 'sunscreen', n: 2 });
+  assert.equal(q.top[0].q, 'sunscreen'); assert.equal(q.top[0].n, 2); assert.equal(q.top[0].guests, 1);
+  const rs = q.recent.find((x) => x.q === 'Vitamin C');
+  assert.equal(rs.u.name, 'Rina'); assert.equal(rs.u.phone, '01711000000'); assert.equal(rs.then, 'ordered', 'she searched, then ordered');
+  assert.equal(q.recent.find((x) => x.q.trim() === 'sunscreen').u, null);
 
   const c = await (await get('/api/carts')).json();
   assert.equal(c.length, 2);
@@ -80,4 +84,31 @@ test('events flow into overview, funnel, products, sources, searches, carts, liv
 
   const ev = await (await get('/api/events?e=Purchase')).json();
   assert.equal(ev.total, 1); assert.equal(ev.rows[0].params.order_id, '901'); assert.equal(ev.rows[0].u.phone, '01711000000');
+});
+
+test('Visitors: signed-in and guest visitors with their IPs; ban / unban writes the nginx deny file', async () => {
+  await fetch(`${base}/c`, { method: 'POST', headers: { Origin: ORIGIN, 'User-Agent': 'Mozilla/5.0 (Android) Mobile', 'X-Forwarded-For': '203.0.113.9' }, body: JSON.stringify({ e: 'PageView', v: 'g9', s: 'gs9', p: '/sale' }) });
+  await sleep(200);
+  let v = await (await get('/api/visitors?range=today')).json();
+  assert.ok(v.total >= 3); assert.ok(v.signedIn >= 1); assert.ok(v.guests >= 1);
+  const guest = v.rows.find((x) => x.v === 'g9');
+  assert.equal(guest.u, null); assert.equal(guest.ips[0].ip, '203.0.113.9'); assert.equal(guest.page, '/sale');
+  assert.equal(v.rows.find((x) => x.v === 'v1').u.name, 'Rina');
+  assert.equal((await (await get('/api/visitors?range=today&q=203.0.113')).json()).total, 1, 'search by IP');
+
+  const ban = (body, h = { 'X-GH': '1' }) => fetch(`${base}/api/bans`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', ...h }, body: JSON.stringify(body) });
+  assert.equal((await ban({ ip: '203.0.113.9' }, {})).status, 403, 'only from the dashboard');
+  assert.equal((await ban({ ip: 'not-an-ip' })).status, 400);
+  assert.equal((await ban({ ip: '10.0.0.0/4' })).status, 400, 'no huge ranges');
+  assert.equal((await ban({ ip: v.you })).status, 409, 'warns before banning yourself');
+  assert.equal((await ban({ ip: '203.0.113.9', note: 'fake orders', who: 'Guest' })).status, 200);
+  assert.equal((await ban({ ip: '2001:db8::/48' })).status, 200, 'IPv6 range');
+  const file = fs.readFileSync(path.join(dir, 'nginx', 'bans.conf'), 'utf8');
+  assert.match(file, /deny 203\.0\.113\.9;/); assert.match(file, /deny 2001:db8::\/48;/);
+  v = await (await get('/api/visitors?range=today')).json();
+  assert.equal(v.rows.find((x) => x.v === 'g9').banned, true); assert.equal(v.bans.length, 2); assert.equal(v.bans[0].note, 'fake orders');
+  assert.equal((await ban({ ip: '203.0.113.9', action: 'unban' })).status, 200);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'nginx', 'bans.conf'), 'utf8'), /203\.0\.113\.9/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'bans.json'), 'utf8')).length, 1, 'saved');
+  assert.equal((await fetch(`${base}/api/bans`, { method: 'POST', headers: { 'X-GH': '1' }, body: '{}' })).status, 401, 'needs login');
 });

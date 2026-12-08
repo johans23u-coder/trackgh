@@ -54,3 +54,6 @@ tr:last-child td{border-bottom:0}.scroll{overflow-x:auto}
 code{font-size:.8rem;background:#f3eeec;padding:1px 5px;border-radius:5px;word-break:break-all}
 @media (max-width:640px){.fstep{grid-template-columns:110px 1fr 54px}.drop{margin-left:120px}.card b{font-size:1.3rem}main{padding:12px}th,td{padding:8px}}
 .noimg{width:42px;height:42px;border-radius:8px;background:var(--line);flex:none}
+.mini{border:1px solid var(--line);background:#fff;border-radius:7px;padding:2px 9px;font:inherit;font-size:.78rem;font-weight:700;cursor:pointer}.mini.bad{color:var(--bad);border-color:#f3c2bd}.mini.bad:hover{background:var(--bad);color:#fff}
+.ipline{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px}
+tr.banned td{background:#fdf3f2}

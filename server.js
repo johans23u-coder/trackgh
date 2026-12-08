@@ -11,6 +11,8 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
+const { execFile } = require('node:child_process');
 
 // ---------- settings ----------
 function loadEnv(file) {
@@ -33,6 +35,9 @@ const CFG = {
   keepDays: Number(process.env.KEEP_DAYS || 180),
   tz: process.env.TZ_OFFSET_MIN !== undefined ? Number(process.env.TZ_OFFSET_MIN) : 360, // Asia/Dhaka = UTC+6
   secureCookie: process.env.COOKIE_SECURE !== '0',
+  // IP bans: written as nginx `deny` lines into this file, which the garnishhunt.com nginx site includes
+  banFile: process.env.BAN_FILE || '/etc/nginx/snippets/garnishhunt-bans.conf',
+  banReload: process.env.BAN_RELOAD !== '0', // run `nginx -t` + `nginx -s reload` after a change
 };
 if (!CFG.secret) CFG.secret = crypto.createHash('sha256').update(`${CFG.pass}|gh-tracking`).digest('hex');
 fs.mkdirSync(CFG.dataDir, { recursive: true });
@@ -42,6 +47,7 @@ const now = () => Date.now();
 const dayKey = (t) => new Date(t + CFG.tz * 60000).toISOString().slice(0, 10); // local (Dhaka) date
 const dayFile = (key) => path.join(CFG.dataDir, `events-${key}.ndjson`);
 const CARTS = path.join(CFG.dataDir, 'carts.json');
+const BANS = path.join(CFG.dataDir, 'bans.json');
 const clip = (v, n = 200) => (v == null ? undefined : String(v).slice(0, n));
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : undefined);
 function send(res, status, body, headers = {}) {
@@ -57,7 +63,7 @@ function readBody(req, limit = 32 * 1024) {
     req.on('error', reject);
   });
 }
-const clientIp = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+const clientIp = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim().replace(/^::ffff:/, '');
 
 // simple per-IP limiter
 const buckets = new Map();
@@ -94,6 +100,53 @@ let carts = {};
 try { carts = JSON.parse(fs.readFileSync(CARTS, 'utf8')); } catch { carts = {}; }
 let cartsDirty = false;
 setInterval(() => { if (cartsDirty) { cartsDirty = false; fs.writeFile(CARTS, JSON.stringify(carts), () => {}); } }, 3000).unref();
+
+// ---------- IP bans ----------
+let bans = [];
+try { bans = JSON.parse(fs.readFileSync(BANS, 'utf8')); } catch { bans = []; }
+/** A single IPv4/IPv6 address, or a range like 1.2.3.0/24. Returns the clean form or null. */
+function cleanIp(v) {
+  const s = String(v || '').trim();
+  const [addr, bits, extra] = s.split('/');
+  if (extra !== undefined) return null;
+  const kind = net.isIP(addr);
+  if (!kind) return null;
+  if (bits === undefined) return addr.toLowerCase();
+  const b = Number(bits);
+  if (!/^\d+$/.test(bits) || b < (kind === 4 ? 8 : 16) || b > (kind === 4 ? 32 : 128)) return null; // no huge ranges
+  return `${addr.toLowerCase()}/${b}`;
+}
+function ipBanned(ip) {
+  if (!ip) return false;
+  const list = new net.BlockList();
+  for (const b of bans) {
+    const [a, bits] = b.ip.split('/'); const t = net.isIP(a) === 6 ? 'ipv6' : 'ipv4';
+    try { if (bits) list.addSubnet(a, Number(bits), t); else list.addAddress(a, t); } catch { /* skip */ }
+  }
+  try { return list.check(ip, net.isIP(ip) === 6 ? 'ipv6' : 'ipv4'); } catch { return false; }
+}
+const run = (cmd, args) => new Promise((resolve) => execFile(cmd, args, { timeout: 15000 }, (err, so, se) => resolve({ ok: !err, out: `${so || ''}${se || ''}`.trim() })));
+/** Write the nginx deny file, check nginx accepts it, reload. On any problem the previous file is put back. */
+async function applyBans() {
+  const body = `# Managed by gh-tracking (Visitors → Ban). Do not edit by hand — changes are overwritten.\n${bans.map((b) => `deny ${b.ip};`).join('\n')}\n`;
+  let old = null; try { old = fs.readFileSync(CFG.banFile, 'utf8'); } catch { /* first time */ }
+  try {
+    fs.mkdirSync(path.dirname(CFG.banFile), { recursive: true });
+    fs.writeFileSync(`${CFG.banFile}.tmp`, body); fs.renameSync(`${CFG.banFile}.tmp`, CFG.banFile);
+  } catch (e) { return { ok: false, error: `Could not write ${CFG.banFile}: ${e.message}` }; }
+  if (!CFG.banReload) return { ok: true };
+  const test = await run('nginx', ['-t']);
+  if (!test.ok) { if (old !== null) fs.writeFileSync(CFG.banFile, old); return { ok: false, error: `nginx rejected the change, nothing applied: ${test.out.slice(-300)}` }; }
+  const reload = await run('nginx', ['-s', 'reload']);
+  return reload.ok ? { ok: true } : { ok: false, error: `nginx reload failed: ${reload.out.slice(-300)}` };
+}
+async function setBans(next) {
+  const prev = bans; bans = next;
+  const r = await applyBans();
+  if (!r.ok) { bans = prev; return r; }
+  fs.writeFileSync(BANS, JSON.stringify(bans, null, 1));
+  return r;
+}
 
 function cleanup() {
   const cut = dayKey(now() - CFG.keepDays * 86400000);
@@ -137,7 +190,7 @@ function collect(ev, req) {
   const row = {
     t: now(), e, v: clip(ev.v, 40), s: clip(ev.s, 40), u: u && (u.id || u.phone) ? u : undefined,
     p: clip(ev.p, 300), r: clip(ev.r, 200), src: src && Object.keys(src).length ? src : undefined,
-    d: device(ua), id: clip(ev.id, 80), params: cleanParams(ev.params),
+    d: device(ua), ip: clip(clientIp(req), 45) || undefined, id: clip(ev.id, 80), params: cleanParams(ev.params),
   };
   if (e === 'CartSnapshot') {
     const key = row.u?.id || row.u?.phone || row.v; if (!key) return;
@@ -250,9 +303,48 @@ function sources(range) {
   };
 }
 function searches(range) {
+  const rows = rowsFor(range);
+  const after = {}; // what each visit did after searching
+  for (const r of rows) if (r.e === 'AddToCart' || r.e === 'Purchase') (after[r.s] ||= []).push(r);
+  const who = (r) => (r.u && (r.u.name || r.u.phone) ? { name: r.u.name || null, phone: r.u.phone || null } : null);
+  const m = {}; const recent = [];
+  for (const r of rows) {
+    if (r.e !== 'Search' || !r.params.search_string) continue;
+    const k = r.params.search_string.trim().toLowerCase();
+    const x = (m[k] ||= { q: k, n: 0, last: 0, people: {}, guests: new Set() });
+    x.n++; x.last = Math.max(x.last, r.t);
+    const u = who(r);
+    if (u) x.people[u.phone || u.name] = u; else x.guests.add(r.v);
+    const next = (after[r.s] || []).filter((a) => a.t >= r.t);
+    recent.push({ t: r.t, q: r.params.search_string, u, d: r.d, src: sourceOf(r), then: next.some((a) => a.e === 'Purchase') ? 'ordered' : next.length ? 'added to cart' : null });
+  }
+  return {
+    top: Object.values(m).sort((a, b) => b.n - a.n).slice(0, 200).map((x) => ({ q: x.q, n: x.n, last: x.last, people: Object.values(x.people), guests: x.guests.size })),
+    recent: recent.reverse().slice(0, 300),
+  };
+}
+function visitors(range, q) {
   const m = {};
-  for (const r of rowsFor(range)) if (r.e === 'Search' && r.params.search_string) { const k = r.params.search_string.trim().toLowerCase(); (m[k] ||= { q: k, n: 0, last: 0 }).n++; m[k].last = Math.max(m[k].last, r.t); }
-  return Object.values(m).sort((a, b) => b.n - a.n).slice(0, 200);
+  for (const r of rowsFor(range)) {
+    if (!r.v) continue;
+    const x = (m[r.v] ||= { v: r.v, u: null, ips: {}, d: r.d, first: r.t, last: r.t, views: 0, events: 0, adds: 0, orders: 0, revenue: 0, src: sourceOf(r), page: r.p });
+    x.events++; x.last = Math.max(x.last, r.t); x.first = Math.min(x.first, r.t);
+    if (r.t >= x.last) { x.page = r.p; x.d = r.d; }
+    if (r.u && (r.u.name || r.u.phone)) x.u = { name: r.u.name || null, phone: r.u.phone || null };
+    if (r.ip) x.ips[r.ip] = Math.max(x.ips[r.ip] || 0, r.t);
+    if (r.e === 'PageView') x.views++; else if (r.e === 'AddToCart') x.adds++; else if (r.e === 'Purchase') { x.orders++; x.revenue += r.params.value || 0; }
+  }
+  let list = Object.values(m).map((x) => {
+    const ips = Object.entries(x.ips).sort((a, b) => b[1] - a[1]).map(([ip]) => ({ ip, banned: ipBanned(ip) }));
+    return { ...x, ips, banned: ips.some((i) => i.banned) };
+  });
+  const s = String(q || '').trim().toLowerCase();
+  if (s) list = list.filter((x) => [x.u?.name, x.u?.phone, ...x.ips.map((i) => i.ip), x.v].some((f) => String(f || '').toLowerCase().includes(s)));
+  list.sort((a, b) => b.last - a.last);
+  return {
+    total: list.length, signedIn: list.filter((x) => x.u).length, guests: list.filter((x) => !x.u).length,
+    rows: list.slice(0, 500), bans,
+  };
 }
 function cartList() {
   const t = now();
@@ -325,6 +417,24 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/searches') return send(res, 200, searches(range));
       if (p === '/api/carts') return send(res, 200, cartList());
       if (p === '/api/events') return send(res, 200, events(url.searchParams));
+      if (p === '/api/visitors') return send(res, 200, { ...visitors(range, url.searchParams.get('q')), you: clientIp(req) });
+      if (p === '/api/bans' && req.method === 'POST') {
+        if (req.headers['x-gh'] !== '1') return send(res, 403, { error: 'bad request' }); // only the dashboard can ban
+        let b; try { b = JSON.parse(await readBody(req, 4096)); } catch { return send(res, 400, { error: 'bad json' }); }
+        const ip = cleanIp(b.ip);
+        if (!ip) return send(res, 400, { error: 'Not a valid IP address' });
+        if (b.action === 'unban') {
+          if (!bans.some((x) => x.ip === ip)) return send(res, 200, { ok: true, bans });
+          const r = await setBans(bans.filter((x) => x.ip !== ip));
+          return r.ok ? send(res, 200, { ok: true, bans }) : send(res, 500, { error: r.error });
+        }
+        if (ipBanned(clientIp(req)) || (!ip.includes('/') && ip === clientIp(req)) || (ip.includes('/') && (() => { const l = new net.BlockList(); const [a, n] = ip.split('/'); try { l.addSubnet(a, Number(n), net.isIP(a) === 6 ? 'ipv6' : 'ipv4'); return l.check(clientIp(req), net.isIP(clientIp(req)) === 6 ? 'ipv6' : 'ipv4'); } catch { return false; } })())) {
+          if (!b.confirmSelf) return send(res, 409, { error: 'That is your own IP — you would block yourself from garnishhunt.com.' });
+        }
+        if (bans.some((x) => x.ip === ip)) return send(res, 200, { ok: true, bans });
+        const r = await setBans([...bans, { ip, note: clip(b.note, 200) || '', who: clip(b.who, 120) || '', at: now() }]);
+        return r.ok ? send(res, 200, { ok: true, bans }) : send(res, 500, { error: r.error });
+      }
       return send(res, 404, { error: 'not found' });
     }
     return send(res, 404, 'Not found');
