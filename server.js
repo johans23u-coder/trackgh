@@ -13,6 +13,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const net = require('node:net');
 const { execFile } = require('node:child_process');
+const { createOrders } = require('./orders.js');
 
 // ---------- settings ----------
 function loadEnv(file) {
@@ -38,6 +39,7 @@ const CFG = {
   // IP bans: written as nginx `deny` lines into this file, which the garnishhunt.com nginx site includes
   banFile: process.env.BAN_FILE || '/etc/nginx/snippets/garnishhunt-bans.conf',
   banReload: process.env.BAN_RELOAD !== '0', // run `nginx -t` + `nginx -s reload` after a change
+  backend: (process.env.BACKEND_API || 'https://gurnishhunt-chf5cmh7cbdfa9cn.centralindia-01.azurewebsites.net/api').replace(/\/$/, ''),
 };
 if (!CFG.secret) CFG.secret = crypto.createHash('sha256').update(`${CFG.pass}|gh-tracking`).digest('hex');
 fs.mkdirSync(CFG.dataDir, { recursive: true });
@@ -48,6 +50,7 @@ const dayKey = (t) => new Date(t + CFG.tz * 60000).toISOString().slice(0, 10); /
 const dayFile = (key) => path.join(CFG.dataDir, `events-${key}.ndjson`);
 const CARTS = path.join(CFG.dataDir, 'carts.json');
 const BANS = path.join(CFG.dataDir, 'bans.json');
+const guestOrders = createOrders({ dataDir: CFG.dataDir, backend: CFG.backend });
 const clip = (v, n = 200) => (v == null ? undefined : String(v).slice(0, n));
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : undefined);
 function send(res, status, body, headers = {}) {
@@ -391,6 +394,22 @@ const server = http.createServer(async (req, res) => {
       for (const ev of Array.isArray(data) ? data.slice(0, 20) : [data]) if (ev && typeof ev === 'object') collect(ev, req);
       return send(res, 204, '', cors);
     }
+    // guest order (customer not signed in) from the website's checkout
+    if (p === '/order') {
+      const origin = req.headers.origin || '';
+      const okOrigin = CFG.origins.includes(origin);
+      const cors = okOrigin ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin' } : {};
+      if (req.method === 'OPTIONS') return send(res, 204, '', cors);
+      if (req.method !== 'POST') return send(res, 405, { error: 'POST only' }, cors);
+      if (!okOrigin) return send(res, 403, { error: 'origin not allowed' });
+      const ip = clientIp(req);
+      if (ipBanned(ip)) return send(res, 403, { error: 'Not allowed' }, cors);
+      if (!allow(`o:${ip}`, 10)) return send(res, 429, { error: 'Too many orders — please wait a minute' }, cors);
+      let b; try { b = JSON.parse(await readBody(req, 2 * 1024 * 1024)); } catch { return send(res, 400, { error: 'Bad order' }, cors); }
+      const r = await guestOrders.place(b, { ip, v: b?.v });
+      if (r.error) return send(res, r.status || 400, { error: r.error }, cors);
+      return send(res, 200, { id: r.order.no, total: r.order.total }, cors);
+    }
     if (p === '/health') return send(res, 200, { ok: true });
 
     // login
@@ -417,6 +436,19 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/searches') return send(res, 200, searches(range));
       if (p === '/api/carts') return send(res, 200, cartList());
       if (p === '/api/events') return send(res, 200, events(url.searchParams));
+      if (p === '/api/orders' && req.method === 'GET') return send(res, 200, { orders: guestOrders.list(url.searchParams.get('status') || ''), counts: guestOrders.counts() });
+      const om = p.match(/^\/api\/orders\/(G-\d+)(\/file)?$/);
+      if (om && om[2]) {
+        const f = guestOrders.filePath(om[1]); if (!f) return send(res, 404, 'No file');
+        const type = f.endsWith('.pdf') ? 'application/pdf' : f.endsWith('.png') ? 'image/png' : f.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+        return fs.readFile(f, (err, buf) => (err ? send(res, 404, 'No file') : send(res, 200, buf, { 'Content-Type': type, 'Content-Disposition': 'inline' })));
+      }
+      if (om && req.method === 'POST') {
+        if (req.headers['x-gh'] !== '1') return send(res, 403, { error: 'bad request' });
+        let b; try { b = JSON.parse(await readBody(req, 8192)); } catch { return send(res, 400, { error: 'bad json' }); }
+        const o = guestOrders.update(om[1], { status: b.status, note: b.note, by: 'admin' });
+        return o ? send(res, 200, o) : send(res, 404, { error: 'not found' });
+      }
       if (p === '/api/visitors') return send(res, 200, { ...visitors(range, url.searchParams.get('q')), you: clientIp(req) });
       if (p === '/api/bans' && req.method === 'POST') {
         if (req.headers['x-gh'] !== '1') return send(res, 403, { error: 'bad request' }); // only the dashboard can ban

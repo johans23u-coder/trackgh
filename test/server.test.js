@@ -7,6 +7,21 @@ const path = require('node:path');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ght-'));
 Object.assign(process.env, { BAN_FILE: path.join(dir, 'nginx', 'bans.conf'), BAN_RELOAD: '0', DATA_DIR: dir, ADMIN_USER: 'admin', ADMIN_PASSWORD: 'test-pass-123', SESSION_SECRET: 'x'.repeat(40), COOKIE_SECURE: '0', PORT: '0' });
+const http = require('node:http');
+const backendCalls = [];
+const mockBackend = http.createServer((req, res) => {
+  let body = ''; req.on('data', (c) => { body += c; }); req.on('end', () => {
+    const b = JSON.parse(body || '{}'); backendCalls.push(b);
+    const price = { 36: 1700, 294: 899 };
+    const lineItems = (b.items || []).filter((i) => price[i.productId]).map((i) => ({ productId: i.productId, variantId: null, title: i.productId === 36 ? 'VITAMIN C SERUM' : 'ROSE TONER', quantity: i.quantity, unitPrice: price[i.productId], originalSubtotal: price[i.productId] * i.quantity, discountAmount: i.productId === 36 ? 170 * i.quantity : 0, finalSubtotal: price[i.productId] * i.quantity - (i.productId === 36 ? 170 * i.quantity : 0) }));
+    const sub = lineItems.reduce((x, l) => x + l.originalSubtotal, 0); const fin = lineItems.reduce((x, l) => x + l.finalSubtotal, 0);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ valid: true, appliedDiscounts: [{ title: '1212' }], lineItems, originalSubtotal: sub, totalDiscount: sub - fin, finalSubtotal: fin, finalShippingFee: b.shippingFee, finalTotal: fin + b.shippingFee }));
+  });
+});
+const MOCK_PORT = 47000 + Math.floor(Math.random() * 2000);
+mockBackend.listen(MOCK_PORT, '127.0.0.1');
+process.env.BACKEND_API = `http://127.0.0.1:${MOCK_PORT}`;
 const { server } = require('../server.js');
 let base;
 const ORIGIN = 'https://garnishhunt.com';
@@ -16,7 +31,7 @@ const get = (p) => fetch(base + p, { headers: { Cookie: cookie } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 before(async () => { await new Promise((r) => server.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${server.address().port}`; });
-after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+after(() => { server.close(); mockBackend.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 test('only garnishhunt.com may send events; bots are ignored', async () => {
   assert.equal((await send({ e: 'PageView', v: 'a', s: 's' }, 'https://evil.com')).status, 403);
@@ -111,4 +126,41 @@ test('Visitors: signed-in and guest visitors with their IPs; ban / unban writes 
   assert.doesNotMatch(fs.readFileSync(path.join(dir, 'nginx', 'bans.conf'), 'utf8'), /203\.0\.113\.9/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'bans.json'), 'utf8')).length, 1, 'saved');
   assert.equal((await fetch(`${base}/api/bans`, { method: 'POST', headers: { 'X-GH': '1' }, body: '{}' })).status, 401, 'needs login');
+});
+
+test('Guest orders: checked against the shop prices, stored, shown and updated in the dashboard', async () => {
+  const order = (body, ip = '198.51.100.7') => fetch(`${base}/order`, { method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'text/plain', 'X-Forwarded-For': ip }, body: JSON.stringify(body) });
+  const good = { fullName: 'Nusrat Jahan', phone: '+8801712345678', district: 'Dhaka', thanaUpazila: 'Mirpur', areaRoadVillage: 'Road 5, House 10', landmark: '', shippingArea: 'dhaka_city', paymentMethod: 'cod',
+    items: [{ productId: 36, quantity: 2, price: 1, name: 'cheap!' }, { productId: 294, quantity: 1, price: 1 }], v: 'gv1', s: 'gs1' };
+  assert.equal((await fetch(`${base}/order`, { method: 'POST', headers: { Origin: 'https://evil.com' }, body: JSON.stringify(good) })).status, 403);
+  let r = await order({ ...good, phone: '12345' }); assert.equal(r.status, 400); assert.match((await r.json()).error, /phone/);
+  r = await order({ ...good, areaRoadVillage: '' }); assert.equal(r.status, 400);
+  r = await order({ ...good, paymentMethod: 'bkash' }); assert.equal(r.status, 400, 'bKash needs sender + TrxID');
+  r = await order({ ...good, items: [{ productId: 999, quantity: 1 }] }); assert.equal(r.status, 409, 'unknown product');
+
+  r = await order(good); assert.equal(r.status, 200);
+  const d = await r.json(); assert.equal(d.id, 'G-1001');
+  assert.equal(d.total, 1700 * 2 - 340 + 899 + 80, 'total from the shop prices, not the browser');
+  assert.equal(backendCalls.at(-1).shippingFee, 80); assert.equal(backendCalls.at(-1).phone, '01712345678');
+
+  const png = 'data:image/png;base64,' + Buffer.from('fakepng').toString('base64');
+  r = await order({ ...good, paymentMethod: 'bkash', senderNumber: '01812345678', transactionId: 'ABC123XYZ', confirmationChecked: true, screenshot: png, items: [{ productId: 294, quantity: 1 }] });
+  assert.equal((await r.json()).id, 'G-1002');
+
+  let o = await (await get('/api/orders?status=new')).json();
+  assert.equal(o.counts.new, 2); assert.equal(o.orders[0].no, 'G-1002');
+  const g1 = o.orders.find((x) => x.no === 'G-1001');
+  assert.equal(g1.customer.phone, '01712345678'); assert.equal(g1.items[0].name, 'VITAMIN C SERUM'); assert.equal(g1.items[0].unitPrice, 1700); assert.equal(g1.ip, '198.51.100.7');
+  const f = await get('/api/orders/G-1002/file'); assert.equal(f.status, 200); assert.equal(f.headers.get('content-type'), 'image/png'); assert.equal(await f.text(), 'fakepng');
+  assert.equal((await fetch(`${base}/api/orders/G-1002/file`)).status, 401, 'screenshot needs login');
+
+  const upd = (no, body, h = { 'X-GH': '1' }) => fetch(`${base}/api/orders/${no}`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', ...h }, body: JSON.stringify(body) });
+  assert.equal((await upd('G-1001', { status: 'confirmed' }, {})).status, 403);
+  assert.equal((await upd('G-1001', { status: 'confirmed', note: 'called, ok' })).status, 200);
+  o = await (await get('/api/orders?status=confirmed')).json();
+  assert.equal(o.orders[0].note, 'called, ok'); assert.equal(o.counts.new, 1); assert.equal(o.orders[0].history.length, 2);
+
+  // a banned IP cannot order
+  await fetch(`${base}/api/bans`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ ip: '192.0.2.50' }) });
+  assert.equal((await order(good, '192.0.2.50')).status, 403);
 });
