@@ -39,6 +39,7 @@ test('events flow into overview, funnel, products, sources, searches, carts, liv
   const u = { id: '77', name: 'Rina', phone: '01711000000' };
   assert.equal((await send([
     { e: 'PageView', v: 'v1', s: 's1', p: '/', src: fb },
+    { e: 'Search', v: 'v1', s: 's1', p: '/', u, params: { search_string: 'Vitamin C' } },
     { e: 'ViewContent', v: 'v1', s: 's1', p: '/products/serum', params: { content_ids: ['36'], content_name: 'Vitamin C Serum', value: 1700 } },
     { e: 'AddToCart', v: 'v1', s: 's1', p: '/products/serum', u, params: { content_ids: ['36'], content_name: 'Vitamin C Serum', value: 1700, contents: [{ id: '36', quantity: 1, item_price: 1700 }] } },
     { e: 'CartSnapshot', v: 'v1', s: 's1', u, items: [{ id: '36', name: 'Vitamin C Serum', qty: 1, price: 1700, image: 'https://img.example.com/s.jpg' }] },
@@ -68,7 +69,10 @@ test('events flow into overview, funnel, products, sources, searches, carts, liv
   assert.equal(src.campaigns[0].name, 'Winter Sale · Serum video'); assert.equal(src.campaigns[0].revenue, 1760);
 
   const q = await (await get('/api/searches?range=today')).json();
-  assert.deepEqual(q[0], { ...q[0], q: 'sunscreen', n: 2 });
+  assert.equal(q.top[0].q, 'sunscreen'); assert.equal(q.top[0].n, 2); assert.equal(q.top[0].guests, 1);
+  const rs = q.recent.find((x) => x.q === 'Vitamin C');
+  assert.equal(rs.u.name, 'Rina'); assert.equal(rs.u.phone, '01711000000'); assert.equal(rs.then, 'ordered', 'she searched, then ordered');
+  assert.equal(q.recent.find((x) => x.q.trim() === 'sunscreen').u, null);
 
   const c = await (await get('/api/carts')).json();
   assert.equal(c.length, 2);

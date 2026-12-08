@@ -75,7 +75,12 @@ const views = {
   },
   async searches() {
     const s = await api('searches');
-    return `<h2>What people search for</h2>${table(['Search', '#Times', 'Last'], s.map((x) => `<tr><td><b>${esc(x.q)}</b></td><td class="r">${n0(x.n)}</td><td>${ago(x.last)}</td></tr>`))}`;
+    const person = (u) => (u ? `${esc(u.name || '')}${u.phone ? `${u.name ? '<br>' : ''}<a href="tel:${esc(u.phone)}"><small>${esc(u.phone)}</small></a>` : ''}` : '<span class="muted">Guest</span>');
+    const then = (t) => (t === 'ordered' ? '<span class="pill ok">Ordered</span>' : t ? '<span class="pill warn">Added to cart</span>' : '<span class="muted">—</span>');
+    return `<h2>Who searched what <small class="muted">(newest first)</small></h2>
+    ${table(['When', 'Search', 'Customer', 'After searching', 'Device', 'From'], s.recent.map((r) => `<tr><td>${when(r.t)}</td><td><b>${esc(r.q)}</b></td><td>${person(r.u)}</td><td>${then(r.then)}</td><td>${esc(r.d)}</td><td>${esc(r.src)}</td></tr>`))}
+    <h2>Most searched</h2>
+    ${table(['Search', '#Times', 'Customers', 'Last'], s.top.map((x) => `<tr><td><b>${esc(x.q)}</b></td><td class="r">${n0(x.n)}</td><td>${x.people.map((u) => esc(u.name || u.phone)).join(', ')}${x.guests ? `${x.people.length ? ' + ' : ''}<span class="muted">${x.guests} guest${x.guests > 1 ? 's' : ''}</span>` : ''}</td><td>${ago(x.last)}</td></tr>`))}`;
   },
   async events() {
     const q = new URLSearchParams(location.hash.split('?')[1] || '');

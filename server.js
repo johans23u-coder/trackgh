@@ -250,9 +250,25 @@ function sources(range) {
   };
 }
 function searches(range) {
-  const m = {};
-  for (const r of rowsFor(range)) if (r.e === 'Search' && r.params.search_string) { const k = r.params.search_string.trim().toLowerCase(); (m[k] ||= { q: k, n: 0, last: 0 }).n++; m[k].last = Math.max(m[k].last, r.t); }
-  return Object.values(m).sort((a, b) => b.n - a.n).slice(0, 200);
+  const rows = rowsFor(range);
+  const after = {}; // what each visit did after searching
+  for (const r of rows) if (r.e === 'AddToCart' || r.e === 'Purchase') (after[r.s] ||= []).push(r);
+  const who = (r) => (r.u && (r.u.name || r.u.phone) ? { name: r.u.name || null, phone: r.u.phone || null } : null);
+  const m = {}; const recent = [];
+  for (const r of rows) {
+    if (r.e !== 'Search' || !r.params.search_string) continue;
+    const k = r.params.search_string.trim().toLowerCase();
+    const x = (m[k] ||= { q: k, n: 0, last: 0, people: {}, guests: new Set() });
+    x.n++; x.last = Math.max(x.last, r.t);
+    const u = who(r);
+    if (u) x.people[u.phone || u.name] = u; else x.guests.add(r.v);
+    const next = (after[r.s] || []).filter((a) => a.t >= r.t);
+    recent.push({ t: r.t, q: r.params.search_string, u, d: r.d, src: sourceOf(r), then: next.some((a) => a.e === 'Purchase') ? 'ordered' : next.length ? 'added to cart' : null });
+  }
+  return {
+    top: Object.values(m).sort((a, b) => b.n - a.n).slice(0, 200).map((x) => ({ q: x.q, n: x.n, last: x.last, people: Object.values(x.people), guests: x.guests.size })),
+    recent: recent.reverse().slice(0, 300),
+  };
 }
 function cartList() {
   const t = now();
