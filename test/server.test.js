@@ -1,0 +1,83 @@
+'use strict';
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ght-'));
+Object.assign(process.env, { DATA_DIR: dir, ADMIN_USER: 'admin', ADMIN_PASSWORD: 'test-pass-123', SESSION_SECRET: 'x'.repeat(40), COOKIE_SECURE: '0', PORT: '0' });
+const { server } = require('../server.js');
+let base;
+const ORIGIN = 'https://garnishhunt.com';
+const send = (body, origin = ORIGIN) => fetch(`${base}/c`, { method: 'POST', headers: { 'Content-Type': 'text/plain', Origin: origin, 'User-Agent': 'Mozilla/5.0 (iPhone)' }, body: JSON.stringify(body) });
+let cookie = '';
+const get = (p) => fetch(base + p, { headers: { Cookie: cookie } });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+before(async () => { await new Promise((r) => server.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${server.address().port}`; });
+after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+test('only garnishhunt.com may send events; bots are ignored', async () => {
+  assert.equal((await send({ e: 'PageView', v: 'a', s: 's' }, 'https://evil.com')).status, 403);
+  const pre = await fetch(`${base}/c`, { method: 'OPTIONS', headers: { Origin: ORIGIN } });
+  assert.equal(pre.status, 204); assert.equal(pre.headers.get('access-control-allow-origin'), ORIGIN);
+});
+
+test('dashboard needs the password', async () => {
+  assert.match(await (await get('/')).text(), /Sign in/);
+  assert.equal((await get('/api/summary')).status, 401);
+  assert.equal((await fetch(`${base}/login`, { method: 'POST', body: new URLSearchParams({ user: 'admin', password: 'nope' }) })).status, 401);
+  const r = await fetch(`${base}/login`, { method: 'POST', body: new URLSearchParams({ user: 'admin', password: 'test-pass-123' }) });
+  assert.equal(r.status, 200);
+  cookie = r.headers.get('set-cookie').split(';')[0];
+  assert.match(await (await get('/')).text(), /Event log/);
+});
+
+test('events flow into overview, funnel, products, sources, searches, carts, live and the log', async () => {
+  const fb = { utm_source: 'facebook', utm_campaign: 'Winter Sale', utm_content: 'Serum video', fbclid: 'x1' };
+  const u = { id: '77', name: 'Rina', phone: '01711000000' };
+  assert.equal((await send([
+    { e: 'PageView', v: 'v1', s: 's1', p: '/', src: fb },
+    { e: 'ViewContent', v: 'v1', s: 's1', p: '/products/serum', params: { content_ids: ['36'], content_name: 'Vitamin C Serum', value: 1700 } },
+    { e: 'AddToCart', v: 'v1', s: 's1', p: '/products/serum', u, params: { content_ids: ['36'], content_name: 'Vitamin C Serum', value: 1700, contents: [{ id: '36', quantity: 1, item_price: 1700 }] } },
+    { e: 'CartSnapshot', v: 'v1', s: 's1', u, items: [{ id: '36', name: 'Vitamin C Serum', qty: 1, price: 1700, image: 'https://img.example.com/s.jpg' }] },
+    { e: 'InitiateCheckout', v: 'v1', s: 's1', p: '/cart', u, params: { content_ids: ['36'], value: 1700 } },
+    { e: 'Purchase', v: 'v1', s: 's1', p: '/checkout', u, params: { order_id: '901', value: 1760, contents: [{ id: '36', quantity: 1, item_price: 1700 }] } },
+    { e: 'CartSnapshot', v: 'v1', s: 's1', u, items: [] },
+    { e: 'PageView', v: 'v2', s: 's2', p: '/', r: 'www.google.com' },
+    { e: 'Search', v: 'v2', s: 's2', p: '/', params: { search_string: 'Sunscreen' } },
+    { e: 'Search', v: 'v2', s: 's2', p: '/', params: { search_string: 'sunscreen ' } },
+    { e: 'CartSnapshot', v: 'v3', s: 's3', u: { id: '88', name: 'Tania', phone: '01811000000' }, items: [{ id: '294', name: 'Rose Toner', qty: 2, price: 899 }] },
+  ])).status, 204);
+  assert.equal((await fetch(`${base}/c`, { method: 'POST', headers: { Origin: ORIGIN, 'User-Agent': 'Googlebot' }, body: JSON.stringify({ e: 'PageView', v: 'bot', s: 'bot' }) })).status, 204);
+  await sleep(300);
+
+  const s = await (await get('/api/summary?range=today')).json();
+  assert.equal(s.totals.visitors, 2, 'bot not counted');
+  assert.equal(s.totals.orders, 1); assert.equal(s.totals.revenue, 1760); assert.equal(s.totals.conversion, 50);
+  assert.deepEqual(s.funnel.map((f) => f.sessions), [1, 1, 1, 1]);
+  assert.equal(s.devices.mobile, 2);
+
+  const p = await (await get('/api/products?range=today')).json();
+  assert.equal(p[0].name, 'Vitamin C Serum'); assert.equal(p[0].revenue, 1700); assert.equal(p[0].views, 1);
+
+  const src = await (await get('/api/sources?range=today')).json();
+  assert.equal(src.sources.find((x) => x.name === 'facebook').orders, 1);
+  assert.ok(src.sources.find((x) => x.name === 'google'));
+  assert.equal(src.campaigns[0].name, 'Winter Sale · Serum video'); assert.equal(src.campaigns[0].revenue, 1760);
+
+  const q = await (await get('/api/searches?range=today')).json();
+  assert.deepEqual(q[0], { ...q[0], q: 'sunscreen', n: 2 });
+
+  const c = await (await get('/api/carts')).json();
+  assert.equal(c.length, 2);
+  assert.equal(c.find((x) => x.u.name === 'Rina').status, 'ordered');
+  assert.equal(c.find((x) => x.u.name === 'Tania').status, 'active'); assert.equal(c.find((x) => x.u.name === 'Tania').value, 1798);
+
+  const l = await (await get('/api/live')).json();
+  assert.equal(l.active.length, 2);
+
+  const ev = await (await get('/api/events?e=Purchase')).json();
+  assert.equal(ev.total, 1); assert.equal(ev.rows[0].params.order_id, '901'); assert.equal(ev.rows[0].u.phone, '01711000000');
+});

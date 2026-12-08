@@ -1,0 +1,340 @@
+// Garnish Hunt tracking — collects events from garnishhunt.com and shows them on a password-protected dashboard.
+// No packages needed: plain Node.js (18+). Data is kept as one file per day in ./data (newline-delimited JSON).
+//
+//   POST /c            ← events from the website (navigator.sendBeacon / fetch keepalive)
+//   GET  /              dashboard (login required)
+//   GET  /api/...       dashboard data (login required)
+//
+// Settings come from environment variables or a .env file next to this one — see .env.example.
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+// ---------- settings ----------
+function loadEnv(file) {
+  try {
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+      if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+    }
+  } catch { /* no .env file — fine */ }
+}
+loadEnv(path.join(__dirname, '.env'));
+const CFG = {
+  port: Number(process.env.PORT || 4500),
+  host: process.env.HOST || '127.0.0.1',
+  user: process.env.ADMIN_USER || 'admin',
+  pass: process.env.ADMIN_PASSWORD || '',
+  secret: process.env.SESSION_SECRET || '',
+  origins: (process.env.ALLOWED_ORIGINS || 'https://garnishhunt.com,https://www.garnishhunt.com').split(',').map((s) => s.trim()).filter(Boolean),
+  dataDir: path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data')),
+  keepDays: Number(process.env.KEEP_DAYS || 180),
+  tz: process.env.TZ_OFFSET_MIN !== undefined ? Number(process.env.TZ_OFFSET_MIN) : 360, // Asia/Dhaka = UTC+6
+  secureCookie: process.env.COOKIE_SECURE !== '0',
+};
+if (!CFG.secret) CFG.secret = crypto.createHash('sha256').update(`${CFG.pass}|gh-tracking`).digest('hex');
+fs.mkdirSync(CFG.dataDir, { recursive: true });
+
+// ---------- helpers ----------
+const now = () => Date.now();
+const dayKey = (t) => new Date(t + CFG.tz * 60000).toISOString().slice(0, 10); // local (Dhaka) date
+const dayFile = (key) => path.join(CFG.dataDir, `events-${key}.ndjson`);
+const CARTS = path.join(CFG.dataDir, 'carts.json');
+const clip = (v, n = 200) => (v == null ? undefined : String(v).slice(0, n));
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : undefined);
+function send(res, status, body, headers = {}) {
+  const isObj = typeof body === 'object' && !Buffer.isBuffer(body);
+  res.writeHead(status, { 'Content-Type': isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
+  res.end(isObj ? JSON.stringify(body) : body);
+}
+function readBody(req, limit = 32 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+const clientIp = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+
+// simple per-IP limiter
+const buckets = new Map();
+function allow(key, perMin) {
+  const t = now(); const b = buckets.get(key) || { n: 0, t };
+  if (t - b.t > 60000) { b.n = 0; b.t = t; }
+  b.n++; buckets.set(key, b);
+  if (buckets.size > 20000) for (const [k, v] of buckets) if (t - v.t > 60000) buckets.delete(k);
+  return b.n <= perMin;
+}
+
+// ---------- storage ----------
+const cache = new Map(); // day → { size, rows }
+function readDay(key) {
+  const f = dayFile(key);
+  let st; try { st = fs.statSync(f); } catch { return []; }
+  const c = cache.get(key);
+  if (c && c.size === st.size) return c.rows;
+  const rows = [];
+  for (const line of fs.readFileSync(f, 'utf8').split('\n')) { if (line) try { rows.push(JSON.parse(line)); } catch { /* skip */ } }
+  cache.set(key, { size: st.size, rows });
+  return rows;
+}
+function rangeDays(range) {
+  const n = range === 'today' ? 1 : range === 'yesterday' ? 2 : range === '30d' ? 30 : range === '90d' ? 90 : 7;
+  const keys = [];
+  for (let i = 0; i < n; i++) keys.push(dayKey(now() - i * 86400000));
+  if (range === 'yesterday') keys.shift();
+  return keys.reverse();
+}
+const rowsFor = (range) => rangeDays(range).flatMap(readDay);
+
+let carts = {};
+try { carts = JSON.parse(fs.readFileSync(CARTS, 'utf8')); } catch { carts = {}; }
+let cartsDirty = false;
+setInterval(() => { if (cartsDirty) { cartsDirty = false; fs.writeFile(CARTS, JSON.stringify(carts), () => {}); } }, 3000).unref();
+
+function cleanup() {
+  const cut = dayKey(now() - CFG.keepDays * 86400000);
+  for (const f of fs.readdirSync(CFG.dataDir)) {
+    const m = f.match(/^events-(\d{4}-\d{2}-\d{2})\.ndjson$/);
+    if (m && m[1] < cut) fs.unlink(path.join(CFG.dataDir, f), () => {});
+  }
+}
+cleanup(); setInterval(cleanup, 6 * 3600000).unref();
+
+// ---------- collecting ----------
+function device(ua = '') {
+  if (/iPad|Tablet/i.test(ua)) return 'tablet';
+  if (/Mobi|Android|iPhone/i.test(ua)) return 'mobile';
+  return 'desktop';
+}
+const BOT = /bot|crawl|spider|slurp|facebookexternalhit|preview|headless|lighthouse/i;
+function cleanParams(p) {
+  if (!p || typeof p !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(p).slice(0, 25)) {
+    if (k === 'contents' && Array.isArray(v)) out.contents = v.slice(0, 50).map((c) => ({ id: clip(c?.id, 60), quantity: num(c?.quantity), item_price: num(c?.item_price) }));
+    else if (k === 'content_ids' && Array.isArray(v)) out.content_ids = v.slice(0, 50).map((x) => clip(x, 60));
+    else if (typeof v === 'number' || typeof v === 'boolean') out[k] = v;
+    else if (typeof v === 'string') out[k] = clip(v, 300);
+  }
+  return out;
+}
+function cleanCart(items) {
+  return (Array.isArray(items) ? items : []).slice(0, 60).map((i) => ({
+    id: clip(i?.id, 60), name: clip(i?.name, 160), qty: num(i?.qty) || 1, price: num(i?.price) || 0,
+    shade: clip(i?.shade, 60), size: clip(i?.size, 60), image: /^https?:\/\//.test(i?.image || '') ? clip(i.image, 400) : undefined,
+  }));
+}
+function collect(ev, req) {
+  const ua = String(req.headers['user-agent'] || '');
+  if (BOT.test(ua)) return;
+  const e = clip(ev.e, 60); if (!e || !/^[A-Za-z][\w]*$/.test(e)) return;
+  const u = ev.u && typeof ev.u === 'object' ? { id: clip(ev.u.id, 40), name: clip(ev.u.name, 80), phone: clip(ev.u.phone, 20) } : undefined;
+  const src = ev.src && typeof ev.src === 'object' ? Object.fromEntries(Object.entries(ev.src).filter(([k]) => /^(utm_(source|medium|campaign|content|term|id)|fbclid|gclid|ref|landing)$/.test(k)).map(([k, v]) => [k, clip(v, 200)])) : undefined;
+  const row = {
+    t: now(), e, v: clip(ev.v, 40), s: clip(ev.s, 40), u: u && (u.id || u.phone) ? u : undefined,
+    p: clip(ev.p, 300), r: clip(ev.r, 200), src: src && Object.keys(src).length ? src : undefined,
+    d: device(ua), id: clip(ev.id, 80), params: cleanParams(ev.params),
+  };
+  if (e === 'CartSnapshot') {
+    const key = row.u?.id || row.u?.phone || row.v; if (!key) return;
+    const items = cleanCart(ev.items);
+    if (items.length) carts[key] = { key, u: row.u, v: row.v, items, value: items.reduce((s, i) => s + i.price * i.qty, 0), updated: row.t, purchasedAt: carts[key]?.purchasedAt };
+    else if (carts[key] && !(carts[key].purchasedAt && row.t - carts[key].purchasedAt < 10 * 60000)) carts[key] = { ...carts[key], items: [], value: 0, updated: row.t }; // emptied (kept for 10 min after an order, so it shows as Ordered)
+    cartsDirty = true;
+    return; // cart snapshots are state, not events
+  }
+  if (e === 'Purchase') {
+    const key = row.u?.id || row.u?.phone || row.v;
+    if (key && carts[key]) { carts[key].purchasedAt = row.t; cartsDirty = true; }
+  }
+  fs.appendFile(dayFile(dayKey(row.t)), `${JSON.stringify(row)}\n`, () => {});
+}
+
+// ---------- login ----------
+function sign(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${body}.${crypto.createHmac('sha256', CFG.secret).update(body).digest('base64url')}`;
+}
+function verify(tok) {
+  const [body, mac] = String(tok || '').split('.');
+  if (!body || !mac) return null;
+  const want = crypto.createHmac('sha256', CFG.secret).update(body).digest('base64url');
+  if (mac.length !== want.length || !crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(want))) return null;
+  try { const p = JSON.parse(Buffer.from(body, 'base64url').toString()); return p.exp > now() ? p : null; } catch { return null; }
+}
+const cookieOf = (req, name) => (String(req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith(`${name}=`)) || '').slice(name.length + 1);
+const safeEq = (a, b) => { const x = crypto.createHash('sha256').update(String(a)).digest(); const y = crypto.createHash('sha256').update(String(b)).digest(); return crypto.timingSafeEqual(x, y); };
+const authed = (req) => verify(cookieOf(req, 'ght'));
+
+// ---------- reports ----------
+const uniq = (arr) => new Set(arr.filter(Boolean)).size;
+function sourceOf(r) {
+  const s = r.src || {};
+  if (s.utm_source) return s.utm_source.toLowerCase();
+  if (s.fbclid) return 'facebook (ad click)';
+  if (s.gclid) return 'google (ad click)';
+  const ref = (s.ref || r.r || '').toLowerCase();
+  if (!ref) return 'direct';
+  if (/facebook|fb\.|instagram|messenger/.test(ref)) return 'facebook / instagram';
+  if (/google\./.test(ref)) return 'google';
+  if (/youtube/.test(ref)) return 'youtube';
+  if (/tiktok/.test(ref)) return 'tiktok';
+  return ref.replace(/^www\./, '');
+}
+function productNames(rows) {
+  const names = {};
+  for (const r of rows) if (r.params?.content_ids?.length === 1 && r.params.content_name) names[r.params.content_ids[0]] = r.params.content_name;
+  for (const c of Object.values(carts)) for (const i of c.items || []) if (i.id && i.name) names[i.id] = names[i.id] || i.name;
+  return names;
+}
+function summary(range) {
+  const rows = rowsFor(range);
+  const by = (e) => rows.filter((r) => r.e === e);
+  const purchases = by('Purchase');
+  const revenue = purchases.reduce((s, r) => s + (r.params.value || 0), 0);
+  const sessions = uniq(rows.map((r) => r.s));
+  const days = rangeDays(range).map((k) => {
+    const d = readDay(k);
+    const p = d.filter((r) => r.e === 'Purchase');
+    return { day: k, visitors: uniq(d.map((r) => r.v)), views: d.filter((r) => r.e === 'PageView').length, orders: p.length, revenue: p.reduce((s, r) => s + (r.params.value || 0), 0) };
+  });
+  const funnelSteps = [['ViewContent', 'Viewed a product'], ['AddToCart', 'Added to cart'], ['InitiateCheckout', 'Proceeded to checkout'], ['Purchase', 'Placed order']];
+  const funnel = funnelSteps.map(([e, label]) => ({ e, label, sessions: uniq(by(e).map((r) => r.s)), count: by(e).length }));
+  const dev = {}; for (const r of rows.filter((x) => x.e === 'PageView')) dev[r.d] = (dev[r.d] || 0) + 1;
+  return {
+    range, days,
+    totals: { visitors: uniq(rows.map((r) => r.v)), sessions, views: by('PageView').length, orders: purchases.length, revenue, aov: purchases.length ? Math.round(revenue / purchases.length) : 0, conversion: sessions ? Math.round((uniq(purchases.map((r) => r.s)) / sessions) * 1000) / 10 : 0, signups: by('CompleteRegistration').length, chats: by('Contact').length },
+    funnel, devices: dev,
+  };
+}
+function live() {
+  const t = now(); const rows = [...readDay(dayKey(t - 86400000)), ...readDay(dayKey(t))].filter((r) => t - r.t < 30 * 60000);
+  const active = {}; for (const r of rows) if (t - r.t < 5 * 60000) active[r.v] = r;
+  return {
+    active: Object.values(active).sort((a, b) => b.t - a.t).map((r) => ({ t: r.t, p: r.p, d: r.d, src: sourceOf(r), u: r.u?.name || null, e: r.e })),
+    last30: rows.length, recent: rows.slice(-40).reverse().map((r) => ({ t: r.t, e: r.e, p: r.p, d: r.d, u: r.u?.name || null, value: r.params?.value, name: r.params?.content_name, q: r.params?.search_string })),
+  };
+}
+function products(range) {
+  const rows = rowsFor(range); const names = productNames(rows); const m = {};
+  const get = (id) => (m[id] ||= { id, name: names[id] || `#${id}`, views: 0, adds: 0, checkouts: 0, bought: 0, qty: 0, revenue: 0 });
+  for (const r of rows) {
+    const ids = r.params?.content_ids || [];
+    if (r.e === 'ViewContent') ids.forEach((id) => get(id).views++);
+    else if (r.e === 'AddToCart') ids.forEach((id) => get(id).adds++);
+    else if (r.e === 'InitiateCheckout') ids.forEach((id) => get(id).checkouts++);
+    else if (r.e === 'Purchase') for (const c of r.params.contents || []) { const x = get(c.id); x.bought++; x.qty += c.quantity || 1; x.revenue += (c.item_price || 0) * (c.quantity || 1); }
+  }
+  return Object.values(m).sort((a, b) => b.revenue - a.revenue || b.adds - a.adds || b.views - a.views).slice(0, 200);
+}
+function sources(range) {
+  const rows = rowsFor(range); const first = {}; // session → first row (landing)
+  for (const r of rows) if (r.s && !first[r.s]) first[r.s] = r;
+  const m = {}; const camp = {};
+  const bump = (o, k) => (o[k] ||= { name: k, sessions: 0, adds: 0, orders: 0, revenue: 0 });
+  for (const r of Object.values(first)) { bump(m, sourceOf(r)).sessions++; if (r.src?.utm_campaign) bump(camp, `${r.src.utm_campaign}${r.src.utm_content ? ` · ${r.src.utm_content}` : ''}`).sessions++; }
+  for (const r of rows) {
+    if (!['AddToCart', 'Purchase'].includes(r.e)) continue;
+    const f = first[r.s] || r; const keys = [[m, sourceOf(f)]]; if (f.src?.utm_campaign) keys.push([camp, `${f.src.utm_campaign}${f.src.utm_content ? ` · ${f.src.utm_content}` : ''}`]);
+    for (const [o, k] of keys) { const x = bump(o, k); if (r.e === 'AddToCart') x.adds++; else { x.orders++; x.revenue += r.params.value || 0; } }
+  }
+  const pages = {}; for (const r of rows.filter((x) => x.e === 'PageView')) pages[r.p] = (pages[r.p] || 0) + 1;
+  return {
+    sources: Object.values(m).sort((a, b) => b.sessions - a.sessions),
+    campaigns: Object.values(camp).sort((a, b) => b.revenue - a.revenue || b.sessions - a.sessions),
+    pages: Object.entries(pages).sort((a, b) => b[1] - a[1]).slice(0, 50).map(([p, n]) => ({ p, n })),
+  };
+}
+function searches(range) {
+  const m = {};
+  for (const r of rowsFor(range)) if (r.e === 'Search' && r.params.search_string) { const k = r.params.search_string.trim().toLowerCase(); (m[k] ||= { q: k, n: 0, last: 0 }).n++; m[k].last = Math.max(m[k].last, r.t); }
+  return Object.values(m).sort((a, b) => b.n - a.n).slice(0, 200);
+}
+function cartList() {
+  const t = now();
+  return Object.values(carts).filter((c) => c.items?.length).map((c) => ({
+    ...c, status: c.purchasedAt && c.purchasedAt >= c.updated ? 'ordered' : t - c.updated > 60 * 60000 ? 'abandoned' : 'active',
+  })).sort((a, b) => b.updated - a.updated);
+}
+function events(q) {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(q.get('day') || '') ? q.get('day') : dayKey(now());
+  let rows = readDay(day);
+  const e = q.get('e'); if (e) rows = rows.filter((r) => r.e === e);
+  const s = (q.get('q') || '').toLowerCase(); if (s) rows = rows.filter((r) => JSON.stringify(r).toLowerCase().includes(s));
+  return { day, total: rows.length, rows: rows.slice(-300).reverse() };
+}
+
+// ---------- server ----------
+const PUB = path.join(__dirname, 'public');
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+function serveFile(res, name) {
+  const f = path.join(PUB, name);
+  if (!f.startsWith(PUB)) return send(res, 404, 'Not found');
+  fs.readFile(f, (err, buf) => {
+    if (err) return send(res, 404, 'Not found');
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin' });
+    res.end(buf);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const p = url.pathname;
+  try {
+    // collector (from the website)
+    if (p === '/c') {
+      const origin = req.headers.origin || '';
+      const okOrigin = CFG.origins.includes(origin);
+      const cors = okOrigin ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin' } : {};
+      if (req.method === 'OPTIONS') return send(res, 204, '', cors);
+      if (req.method !== 'POST') return send(res, 405, 'POST only', cors);
+      if (!okOrigin) return send(res, 403, 'origin not allowed');
+      if (!allow(`c:${clientIp(req)}`, 240)) return send(res, 429, 'slow down', cors);
+      const body = await readBody(req);
+      let data; try { data = JSON.parse(body); } catch { return send(res, 400, 'bad json', cors); }
+      for (const ev of Array.isArray(data) ? data.slice(0, 20) : [data]) if (ev && typeof ev === 'object') collect(ev, req);
+      return send(res, 204, '', cors);
+    }
+    if (p === '/health') return send(res, 200, { ok: true });
+
+    // login
+    if (p === '/login' && req.method === 'POST') {
+      if (!allow(`l:${clientIp(req)}`, 10)) return send(res, 429, { error: 'Too many tries — wait a minute' });
+      const b = new URLSearchParams(await readBody(req, 4096));
+      if (!CFG.pass) return send(res, 500, { error: 'ADMIN_PASSWORD is not set on the server' });
+      if (!safeEq(b.get('user') || '', CFG.user) || !safeEq(b.get('password') || '', CFG.pass)) return send(res, 401, { error: 'Wrong username or password' });
+      const tok = sign({ u: CFG.user, exp: now() + 7 * 86400000 });
+      return send(res, 200, { ok: true }, { 'Set-Cookie': `ght=${tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 86400}${CFG.secureCookie ? '; Secure' : ''}` });
+    }
+    if (p === '/logout') return send(res, 302, '', { Location: '/', 'Set-Cookie': `ght=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${CFG.secureCookie ? '; Secure' : ''}` });
+
+    // dashboard
+    if (p === '/' || p === '/index.html') return serveFile(res, authed(req) ? 'index.html' : 'login.html');
+    if (/^\/[\w.-]+\.(css|js|svg|png|ico)$/.test(p)) return serveFile(res, p.slice(1));
+    if (p.startsWith('/api/')) {
+      if (!authed(req)) return send(res, 401, { error: 'login' });
+      const range = url.searchParams.get('range') || '7d';
+      if (p === '/api/summary') return send(res, 200, summary(range));
+      if (p === '/api/live') return send(res, 200, live());
+      if (p === '/api/products') return send(res, 200, products(range));
+      if (p === '/api/sources') return send(res, 200, sources(range));
+      if (p === '/api/searches') return send(res, 200, searches(range));
+      if (p === '/api/carts') return send(res, 200, cartList());
+      if (p === '/api/events') return send(res, 200, events(url.searchParams));
+      return send(res, 404, { error: 'not found' });
+    }
+    return send(res, 404, 'Not found');
+  } catch (err) {
+    if (!res.headersSent) send(res, err.message === 'too large' ? 413 : 500, 'error');
+  }
+});
+
+if (require.main === module) {
+  if (!CFG.pass) console.warn('⚠ ADMIN_PASSWORD is not set — nobody can log in until it is.');
+  server.listen(CFG.port, CFG.host, () => console.log(`gh-tracking on http://${CFG.host}:${CFG.port} (data: ${CFG.dataDir})`));
+}
+module.exports = { server, CFG, collect, flushCarts: () => fs.writeFileSync(CARTS, JSON.stringify(carts)) };

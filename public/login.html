@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Garnish Hunt · Tracking</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="login-page">
+<form class="login-card" id="f">
+  <div class="logo">GH</div>
+  <h1>Garnish Hunt Tracking</h1>
+  <p class="muted">Sign in to see visitors, carts and orders.</p>
+  <label>Username<input name="user" autocomplete="username" required autofocus></label>
+  <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+  <p class="err" id="err" role="alert"></p>
+  <button class="btn" type="submit">Sign in</button>
+</form>
+<script>
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = document.getElementById('err'); err.textContent = '';
+  const r = await fetch('/login', { method: 'POST', body: new URLSearchParams(new FormData(e.target)) });
+  if (r.ok) location.reload(); else err.textContent = (await r.json().catch(() => ({}))).error || 'Sign-in failed';
+});
+</script>
+</body>
+</html>

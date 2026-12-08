@@ -1,0 +1,56 @@
+# Garnish Hunt Tracking
+
+Your own tracking dashboard for **garnishhunt.com** at **https://xyzxyz.track.garnishhunt.com**.
+The website sends every event (page views, product views, add to cart, checkout, orders, searches, sign-ups, chat) here as
+well as to Meta, plus the cart of each signed-in customer.
+
+**Dashboard:** Overview (revenue, orders, visitors, conversion, shopping funnel, devices) · Live (who is on the site now) ·
+Products (views → cart → orders → revenue) · Sources & ads (Facebook / Google / Instagram / direct and each ad campaign) ·
+Carts (each signed-in customer's cart; shopping now / abandoned / ordered, with phone number) · Searches · Event log.
+
+Plain Node.js, no packages. Data: one file per day in `DATA_DIR` (kept `KEEP_DAYS` days).
+
+## First-time setup (once)
+
+**1. DNS** — at your domain provider for garnishhunt.com add:
+
+| Type | Name | Value |
+|---|---|---|
+| A | `xyzxyz.track` | `213.199.38.186` |
+
+**2. Server** (SSH into the Contabo server as root):
+
+```bash
+cd /var/www && git clone https://github.com/Garnish-Hunt/gh-tracking.git gh-tracking
+cd /var/www/gh-tracking && bash deploy/setup-server.sh
+```
+
+The script creates `.env` with a random dashboard password (it prints it — write it down), starts the app with pm2 on
+port 4500, adds the nginx site for the subdomain and gets a free HTTPS certificate.
+
+(If the clone asks for a password: the repo is private — use a GitHub token, or let the GitHub workflow below copy the files.)
+
+## Updating
+
+Same shape as the billing app:
+
+```bash
+cd /var/www/gh-tracking && git pull && pm2 restart gh-tracking
+```
+
+**Automatic deploy (optional):** add the repo secret `CONTABO_SSH_KEY` (the same private key the website repo uses).
+Then every merge to `main` copies the files and restarts the app (`.github/workflows/deploy-contabo.yml`).
+
+## Settings (`/var/www/gh-tracking/.env`)
+
+`ADMIN_USER`, `ADMIN_PASSWORD` (dashboard login) · `PORT` (4500) · `ALLOWED_ORIGINS` · `DATA_DIR` · `KEEP_DAYS` ·
+`TZ_OFFSET_MIN` (360 = Dhaka). After a change: `pm2 restart gh-tracking --update-env`.
+
+## Facebook ads by name
+
+Meta Ads → each ad → Tracking → URL parameters:
+`utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.name}}&utm_content={{ad.name}}`
+Then "Sources & ads" shows visits, carts, orders and revenue per campaign and ad.
+
+## Tests
+`npm test`

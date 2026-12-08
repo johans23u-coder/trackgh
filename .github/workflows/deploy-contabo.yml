@@ -1,0 +1,45 @@
+name: Deploy tracking to Contabo VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check SSH key secret
+        id: key
+        env:
+          KEY: ${{ secrets.CONTABO_SSH_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "CONTABO_SSH_KEY secret is not set — skipping deploy (see README)"; echo "ok=false" >> $GITHUB_OUTPUT; else echo "ok=true" >> $GITHUB_OUTPUT; fi
+
+      - name: Test
+        run: npm test
+
+      - name: Copy files to the server
+        if: steps.key.outputs.ok == 'true'
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: "213.199.38.186"
+          username: "root"
+          key: ${{ secrets.CONTABO_SSH_KEY }}
+          source: "server.js,package.json,public,deploy,.env.example"
+          target: "/var/www/gh-tracking"
+          overwrite: true
+
+      - name: Restart on the server
+        if: steps.key.outputs.ok == 'true'
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: "213.199.38.186"
+          username: "root"
+          key: ${{ secrets.CONTABO_SSH_KEY }}
+          script: |
+            cd /var/www/gh-tracking
+            if [ -f .env ]; then pm2 restart gh-tracking --update-env || pm2 start server.js --name gh-tracking --cwd /var/www/gh-tracking; else bash deploy/setup-server.sh; fi
+            curl -s http://127.0.0.1:4500/health
