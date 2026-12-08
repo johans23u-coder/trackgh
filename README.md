@@ -5,7 +5,7 @@ The website sends every event (page views, product views, add to cart, checkout,
 well as to Meta, plus the cart of each signed-in customer.
 
 **Dashboard:** Overview (revenue, orders, visitors, conversion, shopping funnel, devices) · Live (who is on the site now) ·
-Products (views → cart → orders → revenue) · Sources & ads (Facebook / Google / Instagram / direct and each ad campaign) ·
+Visitors (every signed-in customer and guest with their IP; **Ban IP**) · Products (views → cart → orders → revenue) · Sources & ads (Facebook / Google / Instagram / direct and each ad campaign) ·
 Carts (each signed-in customer's cart; shopping now / abandoned / ordered, with phone number) · Searches · Event log.
 
 Plain Node.js, no packages. Data: one file per day in `DATA_DIR` (kept `KEEP_DAYS` days).
@@ -29,6 +29,18 @@ The script creates `.env` with a random dashboard password (it prints it — wri
 port 4500, adds the nginx site for the subdomain and gets a free HTTPS certificate.
 
 The repo is public, so the clone needs no password. Passwords and data live only in `.env` and `DATA_DIR` on the server, never in GitHub.
+
+## IP bans (one time)
+
+Visitors → **Ban** writes `deny <ip>;` lines to `/etc/nginx/snippets/garnishhunt-bans.conf` and reloads nginx, so that IP
+gets "403 Forbidden" on garnishhunt.com in every browser. Turn it on once:
+
+```bash
+cd /var/www/gh-tracking && bash deploy/enable-ip-bans.sh
+```
+
+It adds `include /etc/nginx/snippets/garnishhunt-bans.conf;` to the garnishhunt.com nginx site (backs up the old config,
+and puts it back if nginx rejects the change). Single IPs or ranges like `103.1.2.0/24` (IPv4 /8 or smaller, IPv6 /16 or smaller).
 
 ## Updating
 

@@ -51,6 +51,23 @@ const views = {
     ${table(['When', 'Event', 'Detail', 'Page', 'Customer'], l.recent.map((r) => `<tr><td>${ago(r.t)}</td><td>${evPill(r.e)}</td><td>${esc(r.name || (r.q ? `“${r.q}”` : '') || '')}${r.value ? ` · <b>${tk(r.value)}</b>` : ''}</td><td><code>${esc(r.p)}</code></td><td>${esc(r.u || '—')}</td></tr>`))}
     <p class="muted small">Refreshes every 15 seconds.</p>`;
   },
+  async visitors() {
+    const q = new URLSearchParams(location.hash.split('?')[1] || '').get('q') || '';
+    const d = await api(`visitors?q=${encodeURIComponent(q)}`);
+    const ipCell = (x) => x.ips.map((i) => `<div class="ipline"><code>${esc(i.ip)}</code>${i.ip === d.you ? ' <span class="pill blue">you</span>' : ''} ${i.banned
+      ? `<span class="pill bad">Banned</span>`
+      : `<button class="mini bad" data-ban="${esc(i.ip)}" data-who="${esc(x.u?.name || x.u?.phone || 'Guest')}">Ban</button>`}</div>`).join('') || '<span class="muted">—</span>';
+    return `<div class="cards"><div class="card"><small>Visitors</small><b>${n0(d.total)}</b></div><div class="card"><small>Signed in</small><b>${n0(d.signedIn)}</b></div><div class="card"><small>Guests (not signed up)</small><b>${n0(d.guests)}</b></div><div class="card hi"><small>Banned IPs</small><b>${d.bans.length}</b></div></div>
+    <h2>Banned IPs <small class="muted">(cannot open garnishhunt.com from any browser)</small></h2>
+    <form class="filters" id="banf"><input name="ip" placeholder="IP to ban, e.g. 103.1.2.3" required><input name="note" placeholder="Reason (optional)"><button class="btn" style="width:auto">Ban IP</button></form>
+    ${d.bans.length ? table(['IP', 'Who / reason', 'Banned', ''], d.bans.slice().reverse().map((b) => `<tr><td><code>${esc(b.ip)}</code></td><td>${esc(b.who || '')}${b.who && b.note ? ' · ' : ''}${esc(b.note || '')}</td><td>${when(b.at)}</td><td class="r"><button class="mini" data-unban="${esc(b.ip)}">Unban</button></td></tr>`)) : '<div class="box empty">No banned IPs.</div>'}
+    <h2>All visitors <small class="muted">(signed-in customers and guests, newest first)</small></h2>
+    <form class="filters" id="vf"><input name="q" placeholder="Search name, phone or IP" value="${esc(q)}"><button class="btn" style="width:auto">Search</button></form>
+    <p class="muted small">Your own IP right now: <code>${esc(d.you)}</code></p>
+    ${table(['Visitor', 'IP', 'Device', '#Pages', 'Cart / orders', 'From', 'Last page', 'Last seen'], d.rows.map((x) => `<tr class="${x.banned ? 'banned' : ''}"><td>${x.u ? `<b>${esc(x.u.name || '')}</b>${x.u.phone ? `<br><a href="tel:${esc(x.u.phone)}"><small>${esc(x.u.phone)}</small></a>` : ''}` : `<span class="muted">Guest</span><br><small class="muted">${esc(x.v.slice(0, 8))}</small>`}</td>
+      <td>${ipCell(x)}</td><td>${esc(x.d)}</td><td class="r">${n0(x.views)}</td><td>${x.orders ? `<span class="pill ok">${x.orders} order${x.orders > 1 ? 's' : ''} · ${tk(x.revenue)}</span>` : x.adds ? `<span class="pill warn">${x.adds} added</span>` : '<span class="muted">—</span>'}</td><td>${esc(x.src)}</td><td><code>${esc(x.page)}</code></td><td>${ago(x.last)}</td></tr>`))}
+    ${d.total > 500 ? '<p class="muted small">Showing the newest 500 — search to find others.</p>' : ''}`;
+  },
   async products() {
     const p = await api('products');
     return `<h2>Products</h2>${table(['Product', '#Views', '#Added', '#Checkout', '#Orders', '#Qty sold', '#Revenue', '#Add rate'], p.map((x) => `<tr><td>${esc(x.name)}<br><small class="muted">id ${esc(x.id)}</small></td><td class="r">${n0(x.views)}</td><td class="r">${n0(x.adds)}</td><td class="r">${n0(x.checkouts)}</td><td class="r">${n0(x.bought)}</td><td class="r">${n0(x.qty)}</td><td class="r"><b>${tk(x.revenue)}</b></td><td class="r">${x.views ? `${Math.round((x.adds / x.views) * 100)}%` : '—'}</td></tr>`))}`;
@@ -100,8 +117,33 @@ async function render() {
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.t === tab));
   $range.disabled = ['live', 'carts', 'events'].includes(tab);
   try { $view.innerHTML = await (views[tab] || views.overview)(); } catch (e) { if (e.message !== 'login') $view.innerHTML = '<p class="pad">Could not load — try again.</p>'; }
+  if (tab === 'visitors') wireVisitors();
   if (tab === 'events') document.getElementById('ef')?.addEventListener('submit', (ev) => { ev.preventDefault(); location.hash = `events?${new URLSearchParams(new FormData(ev.target))}`; });
   if (tab === 'live' || tab === 'carts') timer = setTimeout(render, 15000);
+}
+async function banCall(body) {
+  const r = await fetch('/api/bans', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 409 && confirm(`${d.error}\n\nBan it anyway?`)) return banCall({ ...body, confirmSelf: true });
+  if (!r.ok) { alert(d.error || 'Failed'); return false; }
+  return true;
+}
+function wireVisitors() {
+  document.getElementById('vf')?.addEventListener('submit', (e) => { e.preventDefault(); location.hash = `visitors?${new URLSearchParams(new FormData(e.target))}`; });
+  document.getElementById('banf')?.addEventListener('submit', async (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    if (!confirm(`Ban ${f.get('ip')}? Nobody on that IP will be able to open garnishhunt.com.`)) return;
+    if (await banCall({ ip: f.get('ip'), note: f.get('note') })) render();
+  });
+  $view.querySelectorAll('[data-ban]').forEach((b) => b.addEventListener('click', async () => {
+    const note = prompt(`Ban ${b.dataset.ban} (${b.dataset.who})?\nNobody on this IP will be able to open garnishhunt.com.\n\nReason (optional):`, '');
+    if (note === null) return;
+    if (await banCall({ ip: b.dataset.ban, note, who: b.dataset.who })) render();
+  }));
+  $view.querySelectorAll('[data-unban]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(`Unban ${b.dataset.unban}?`)) return;
+    if (await banCall({ ip: b.dataset.unban, action: 'unban' })) render();
+  }));
 }
 window.addEventListener('hashchange', render);
 $range.addEventListener('change', render);
