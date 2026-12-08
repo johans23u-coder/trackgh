@@ -21,14 +21,14 @@ Plain Node.js, no packages. Data: one file per day in `DATA_DIR` (kept `KEEP_DAY
 **2. Server** (SSH into the Contabo server as root):
 
 ```bash
-cd /var/www && git clone https://github.com/Garnish-Hunt/gh-tracking.git gh-tracking
+cd /var/www && git clone https://github.com/johans23u-coder/trackgh.git gh-tracking
 cd /var/www/gh-tracking && bash deploy/setup-server.sh
 ```
 
 The script creates `.env` with a random dashboard password (it prints it — write it down), starts the app with pm2 on
 port 4500, adds the nginx site for the subdomain and gets a free HTTPS certificate.
 
-(If the clone asks for a password: the repo is private — use a GitHub token, or let the GitHub workflow below copy the files.)
+The repo is public, so the clone needs no password. Passwords and data live only in `.env` and `DATA_DIR` on the server, never in GitHub.
 
 ## Updating
 
