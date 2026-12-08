@@ -51,6 +51,29 @@ const views = {
     ${table(['When', 'Event', 'Detail', 'Page', 'Customer'], l.recent.map((r) => `<tr><td>${ago(r.t)}</td><td>${evPill(r.e)}</td><td>${esc(r.name || (r.q ? `“${r.q}”` : '') || '')}${r.value ? ` · <b>${tk(r.value)}</b>` : ''}</td><td><code>${esc(r.p)}</code></td><td>${esc(r.u || '—')}</td></tr>`))}
     <p class="muted small">Refreshes every 15 seconds.</p>`;
   },
+  async orders() {
+    const st = new URLSearchParams(location.hash.split('?')[1] || '').get('status') || 'new';
+    const d = await api(`orders?status=${st === 'all' ? '' : st}`);
+    badge(d.counts.new);
+    const L = { new: 'New', confirmed: 'Confirmed', entered: 'Entered in billing', cancelled: 'Cancelled' };
+    const P = { new: 'warn', confirmed: 'blue', entered: 'ok', cancelled: 'bad' };
+    const chip = (k, label, n) => `<a class="chip ${st === k ? 'on' : ''}" href="#orders?status=${k}">${label}${n != null ? ` <b>${n}</b>` : ''}</a>`;
+    const btn = (o, k, label, cls = '') => (o.status === k ? '' : `<button class="mini ${cls}" data-ost="${esc(k)}" data-no="${esc(o.no)}">${label}</button>`);
+    return `<p class="muted small">Orders from customers who are not signed in. Prices and total were re-checked with the shop's own prices and discounts. Call to confirm, then enter it in billing.</p>
+    <div class="chips">${chip('new', 'New', d.counts.new)}${chip('confirmed', 'Confirmed', d.counts.confirmed)}${chip('entered', 'Entered in billing', d.counts.entered)}${chip('cancelled', 'Cancelled', d.counts.cancelled)}${chip('all', 'All')}</div>
+    ${d.orders.length ? d.orders.map((o) => `<div class="ocard ${o.status}">
+      <div class="ohead"><div><b class="ono">${esc(o.no)}</b> <span class="pill ${P[o.status]}">${L[o.status]}</span><br><small class="muted">${when(o.at)} · ${ago(o.at)}</small></div><div class="r"><b class="ototal">${tk(o.total)}</b><br><small class="muted">${esc(o.payment.label)}</small></div></div>
+      <div class="ogrid">
+        <div><small class="muted">Customer</small><br><b>${esc(o.customer.name)}</b><br><a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a></div>
+        <div><small class="muted">Address · ${esc(o.address.shippingLabel)}</small><br>${esc(o.address.area)}, ${esc(o.address.thana)}, ${esc(o.address.district)}${o.address.landmark ? `<br><small>Landmark: ${esc(o.address.landmark)}</small>` : ''}</div>
+        ${o.payment.method !== 'cod' ? `<div><small class="muted">Payment</small><br>From <b>${esc(o.payment.sender)}</b><br>TrxID <code>${esc(o.payment.txid)}</code>${o.payment.file ? `<br><a href="/api/orders/${esc(o.no)}/file" target="_blank" rel="noopener">View screenshot ↗</a>` : '<br><small class="muted">no screenshot</small>'}</div>` : ''}
+      </div>
+      <div class="olines">${o.items.map((i) => `<div class="ci">${i.image ? `<img src="${esc(i.image)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'noimg'}))">` : '<span class="noimg"></span>'}<div style="flex:1"><b>${esc(i.name)}</b><br><small class="muted">id ${esc(i.productId)}${[i.shade, i.size].filter(Boolean).map((x) => ` · ${esc(x)}`).join('')}</small></div><div class="r">${i.quantity} × ${tk(i.unitPrice)}${i.discount ? `<br><small class="muted">−${tk(i.discount)}</small>` : ''}</div></div>`).join('')}</div>
+      <div class="osum"><span>Subtotal ${tk(o.subtotal)}</span>${o.discount ? `<span>Discount −${tk(o.discount)}${o.discounts.length ? ` (${esc(o.discounts.join(', '))})` : ''}</span>` : ''}<span>Delivery ${tk(o.shipping)}</span><b>Total ${tk(o.total)}</b></div>
+      <div class="oacts">${btn(o, 'confirmed', '✓ Confirmed')}${btn(o, 'entered', 'Entered in billing')}${btn(o, 'cancelled', 'Cancel', 'bad')}${btn(o, 'new', 'Back to new')}
+        <input class="onote" data-note="${esc(o.no)}" placeholder="Note (saved when you leave the box)" value="${esc(o.note || '')}"></div>
+    </div>`).join('') : '<div class="box empty">No orders here.</div>'}`;
+  },
   async visitors() {
     const q = new URLSearchParams(location.hash.split('?')[1] || '').get('q') || '';
     const d = await api(`visitors?q=${encodeURIComponent(q)}`);
@@ -110,6 +133,9 @@ const views = {
   },
 };
 
+function badge(n) { const b = document.getElementById('obadge'); if (!b) return; b.hidden = !n; b.textContent = n || ''; }
+async function pollOrders() { try { const r = await fetch('/api/orders?status=new'); if (r.ok) badge((await r.json()).counts.new); } catch { /* ignore */ } }
+pollOrders(); setInterval(pollOrders, 60000);
 let timer;
 async function render() {
   clearTimeout(timer);
@@ -118,8 +144,17 @@ async function render() {
   $range.disabled = ['live', 'carts', 'events'].includes(tab);
   try { $view.innerHTML = await (views[tab] || views.overview)(); } catch (e) { if (e.message !== 'login') $view.innerHTML = '<p class="pad">Could not load — try again.</p>'; }
   if (tab === 'visitors') wireVisitors();
+  if (tab === 'orders') {
+    $view.querySelectorAll('[data-ost]').forEach((b) => b.addEventListener('click', async () => {
+      if (b.dataset.ost === 'cancelled' && !confirm(`Cancel order ${b.dataset.no}?`)) return;
+      const r = await fetch(`/api/orders/${b.dataset.no}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ status: b.dataset.ost }) });
+      if (r.ok) render(); else alert('Not saved');
+    }));
+    $view.querySelectorAll('[data-note]').forEach((i) => i.addEventListener('change', () => fetch(`/api/orders/${i.dataset.note}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ note: i.value }) })));
+  }
   if (tab === 'events') document.getElementById('ef')?.addEventListener('submit', (ev) => { ev.preventDefault(); location.hash = `events?${new URLSearchParams(new FormData(ev.target))}`; });
   if (tab === 'live' || tab === 'carts') timer = setTimeout(render, 15000);
+  if (tab === 'orders' && !document.querySelector('.onote:focus')) timer = setTimeout(render, 60000);
 }
 async function banCall(body) {
   const r = await fetch('/api/bans', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify(body) });

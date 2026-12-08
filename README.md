@@ -5,7 +5,7 @@ The website sends every event (page views, product views, add to cart, checkout,
 well as to Meta, plus the cart of each signed-in customer.
 
 **Dashboard:** Overview (revenue, orders, visitors, conversion, shopping funnel, devices) · Live (who is on the site now) ·
-Visitors (every signed-in customer and guest with their IP; **Ban IP**) · Products (views → cart → orders → revenue) · Sources & ads (Facebook / Google / Instagram / direct and each ad campaign) ·
+Guest orders (orders from customers who are not signed in, price-checked with the shop) · Visitors (every signed-in customer and guest with their IP; **Ban IP**) · Products (views → cart → orders → revenue) · Sources & ads (Facebook / Google / Instagram / direct and each ad campaign) ·
 Carts (each signed-in customer's cart; shopping now / abandoned / ordered, with phone number) · Searches · Event log.
 
 Plain Node.js, no packages. Data: one file per day in `DATA_DIR` (kept `KEEP_DAYS` days).
