@@ -210,7 +210,7 @@ function collect(ev, req) {
     if (key && carts[key]) { carts[key].purchasedAt = row.t; cartsDirty = true; }
   }
   try { alerts.onEvent(row); } catch { /* never block collecting */ }
-  fs.appendFile(dayFile(dayKey(row.t)), `${JSON.stringify(row)}\n`, () => {});
+  try { fs.appendFileSync(dayFile(dayKey(row.t)), `${JSON.stringify(row)}\n`); } catch { /* disk problem — skip this event */ } // in order: a visit's first event must stay first
 }
 
 // ---------- login ----------
@@ -243,6 +243,41 @@ function sourceOf(r) {
   if (/youtube/.test(ref)) return 'youtube';
   if (/tiktok/.test(ref)) return 'tiktok';
   return ref.replace(/^www\./, '');
+}
+/** Big-picture channel of a visit: an ad, Facebook/Instagram (post or ad without UTM), Google search, direct, other site. */
+function channelOf(r) {
+  const s = r.src || {};
+  const src = String(s.utm_source || '').toLowerCase(); const med = String(s.utm_medium || '').toLowerCase();
+  if (s.gclid) return { key: 'ad', label: 'Google ad', detail: s.utm_campaign || '' };
+  if (/paid|cpc|ppc|ads?$|paid_social|sponsored/.test(med) || (src && s.utm_campaign)) {
+    const where = /facebook|fb|instagram|ig|meta/.test(src) ? 'Facebook / Instagram ad' : /google/.test(src) ? 'Google ad' : /tiktok/.test(src) ? 'TikTok ad' : `${src || 'Paid'} ad`;
+    return { key: 'ad', label: where, detail: [s.utm_campaign, s.utm_content].filter(Boolean).join(' · ') };
+  }
+  const ref = String(s.ref || r.r || '').toLowerCase();
+  if (s.fbclid || /facebook|fb\.|instagram|messenger/.test(ref) || /facebook|instagram/.test(src)) return { key: 'social', label: 'Facebook / Instagram', detail: s.fbclid ? 'post or ad without UTM link' : '' };
+  if (/google\.|bing\.|duckduckgo|yahoo\./.test(ref) || src === 'google') return { key: 'search', label: 'Google search', detail: '' };
+  if (!ref && !src) return { key: 'direct', label: 'Direct', detail: 'typed the address, bookmark or app' };
+  return { key: 'other', label: ref.replace(/^www\./, '') || src, detail: '' };
+}
+function signups(range) {
+  const rows = rowsFor(range);
+  const who = {}; // visitor → latest known customer (they are signed in right after signing up)
+  for (const r of rows) if (r.v && r.u && (r.u.name || r.u.phone)) who[r.v] = r.u;
+  for (const c of Object.values(carts)) if (c.v && c.u && !who[c.v]) who[c.v] = c.u;
+  const bought = {}; for (const r of rows) if (r.e === 'Purchase') { const k = r.v; (bought[k] ||= { n: 0, value: 0 }); bought[k].n++; bought[k].value += r.params.value || 0; }
+  const seen = new Set(); const list = [];
+  for (const r of rows) {
+    if (r.e !== 'CompleteRegistration' || seen.has(r.v || r.t)) continue;
+    seen.add(r.v || r.t);
+    const ch = channelOf(r); const u = r.u || who[r.v] || null;
+    list.push({ t: r.t, name: u?.name || null, phone: u?.phone || null, channel: ch.key, source: ch.label, detail: ch.detail, landing: r.src?.landing || null, device: r.d, ip: r.ip || null, orders: bought[r.v]?.n || 0, revenue: bought[r.v]?.value || 0 });
+  }
+  const by = {}; for (const x of list) { const k = x.source; (by[k] ||= { source: k, channel: x.channel, n: 0, ordered: 0, revenue: 0 }); by[k].n++; if (x.orders) by[k].ordered++; by[k].revenue += x.revenue; }
+  const count = (k) => list.filter((x) => x.channel === k).length;
+  return {
+    totals: { total: list.length, ad: count('ad'), social: count('social'), search: count('search'), direct: count('direct'), other: count('other'), ordered: list.filter((x) => x.orders).length },
+    bySource: Object.values(by).sort((a, b) => b.n - a.n), list: list.reverse(),
+  };
 }
 function productNames(rows) {
   const names = {};
@@ -438,6 +473,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/products') return send(res, 200, products(range));
       if (p === '/api/sources') return send(res, 200, sources(range));
       if (p === '/api/searches') return send(res, 200, searches(range));
+      if (p === '/api/signups') return send(res, 200, signups(range));
       if (p === '/api/carts') return send(res, 200, cartList());
       if (p === '/api/events') return send(res, 200, events(url.searchParams));
       if (p === '/api/alerts' && req.method === 'GET') return send(res, 200, { alerts: alerts.list(url.searchParams.get('status') || 'new').map((a) => ({ ...a, banned: ipBanned(a.ip) })), counts: alerts.counts() });

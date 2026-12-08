@@ -110,6 +110,25 @@ const views = {
       <td>${ipCell(x)}</td><td>${esc(x.d)}</td><td class="r">${n0(x.views)}</td><td>${x.orders ? `<span class="pill ok">${x.orders} order${x.orders > 1 ? 's' : ''} · ${tk(x.revenue)}</span>` : x.adds ? `<span class="pill warn">${x.adds} added</span>` : '<span class="muted">—</span>'}</td><td>${esc(x.src)}</td><td><code>${esc(x.page)}</code></td><td>${ago(x.last)}</td></tr>`))}
     ${d.total > 500 ? '<p class="muted small">Showing the newest 500 — search to find others.</p>' : ''}`;
   },
+  async signups() {
+    const d = await api('signups'); const t = d.totals;
+    const C = { ad: ['ok', 'Ad'], social: ['blue', 'Facebook / Instagram'], search: ['blue', 'Search'], direct: ['warn', 'Direct'], other: ['blue', 'Other'] };
+    return `<div class="cards">
+      <div class="card hi"><small>New sign-ups</small><b>${n0(t.total)}</b></div>
+      <div class="card"><small>From ads</small><b>${n0(t.ad)}</b></div>
+      <div class="card"><small>Facebook / Instagram</small><b>${n0(t.social)}</b></div>
+      <div class="card"><small>Direct</small><b>${n0(t.direct)}</b></div>
+      <div class="card"><small>Search &amp; other</small><b>${n0(t.search + t.other)}</b></div>
+      <div class="card"><small>Ordered after signing up</small><b>${n0(t.ordered)}</b></div>
+    </div>
+    <h2>Where sign-ups came from</h2>
+    ${table(['Source', '#Sign-ups', '#Ordered', '#Revenue'], d.bySource.map((x) => `<tr><td><span class="pill ${C[x.channel][0]}">${esc(C[x.channel][1])}</span> <b>${esc(x.source)}</b></td><td class="r">${n0(x.n)}</td><td class="r">${n0(x.ordered)}</td><td class="r">${tk(x.revenue)}</td></tr>`))}
+    <h2>New customers <small class="muted">(newest first)</small></h2>
+    ${table(['When', 'Customer', 'Came from', 'First page', 'Device', 'Ordered'], d.list.map((x) => `<tr><td>${when(x.t)}</td><td>${x.name ? `<b>${esc(x.name)}</b>` : '<span class="muted">(name not seen yet)</span>'}${x.phone ? `<br><a href="tel:${esc(x.phone)}"><small>${esc(x.phone)}</small></a>` : ''}</td>
+      <td><span class="pill ${C[x.channel][0]}">${esc(C[x.channel][1])}</span><br><small>${esc(x.source)}${x.detail ? ` · ${esc(x.detail)}` : ''}</small></td><td>${x.landing ? `<code>${esc(x.landing)}</code>` : '—'}</td><td>${esc(x.device)}</td>
+      <td>${x.orders ? `<span class="pill ok">${x.orders} · ${tk(x.revenue)}</span>` : '<span class="muted">not yet</span>'}</td></tr>`))}
+    <p class="muted small">"Ad" needs the UTM link on your ads (Sources &amp; ads tab has the text to paste). Facebook adds its own code to every link, so without UTM an ad and a normal post both show as "Facebook / Instagram".</p>`;
+  },
   async products() {
     const p = await api('products');
     return `<h2>Products</h2>${table(['Product', '#Views', '#Added', '#Checkout', '#Orders', '#Qty sold', '#Revenue', '#Add rate'], p.map((x) => `<tr><td>${esc(x.name)}<br><small class="muted">id ${esc(x.id)}</small></td><td class="r">${n0(x.views)}</td><td class="r">${n0(x.adds)}</td><td class="r">${n0(x.checkouts)}</td><td class="r">${n0(x.bought)}</td><td class="r">${n0(x.qty)}</td><td class="r"><b>${tk(x.revenue)}</b></td><td class="r">${x.views ? `${Math.round((x.adds / x.views) * 100)}%` : '—'}</td></tr>`))}`;
