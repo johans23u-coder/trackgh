@@ -204,3 +204,23 @@ test('Alerts: reused TrxID, spam from one IP, copy/phishing site, password guess
   assert.equal(a.counts.new, 0); assert.equal(a.counts.dismissed, 1);
   assert.equal((await fetch(`${base}/api/alerts`)).status, 401, 'needs login');
 });
+
+test('Sign-ups: from an ad, from Facebook without UTM, direct — with the customer and whether they ordered', async () => {
+  const ad = { utm_source: 'facebook', utm_medium: 'paid', utm_campaign: 'Winter Sale', utm_content: 'Serum video', fbclid: 'z', landing: '/products/serum' };
+  await send([
+    { e: 'CompleteRegistration', v: 'su1', s: 'ss1', p: '/products/serum', src: ad, params: { status: true } },
+    { e: 'PageView', v: 'su1', s: 'ss1', p: '/cart', src: ad, u: { id: '501', name: 'Lamia', phone: '01755500000' } },
+    { e: 'Purchase', v: 'su1', s: 'ss1', p: '/checkout', src: ad, u: { id: '501', name: 'Lamia', phone: '01755500000' }, params: { order_id: '777', value: 2000 } },
+    { e: 'CompleteRegistration', v: 'su2', s: 'ss2', p: '/', src: { fbclid: 'q', ref: 'l.facebook.com', landing: '/' }, params: {} },
+    { e: 'CompleteRegistration', v: 'su3', s: 'ss3', p: '/', params: {} },
+    { e: 'CompleteRegistration', v: 'su3', s: 'ss3', p: '/', params: {} },
+  ]);
+  await sleep(300);
+  const d = await (await get('/api/signups?range=today')).json();
+  assert.equal(d.totals.total, 3, 'same visitor twice counts once');
+  assert.equal(d.totals.ad, 1); assert.equal(d.totals.social, 1); assert.equal(d.totals.direct, 1); assert.equal(d.totals.ordered, 1);
+  const l = d.list.find((x) => x.channel === 'ad');
+  assert.equal(l.source, 'Facebook / Instagram ad'); assert.equal(l.detail, 'Winter Sale · Serum video');
+  assert.equal(l.name, 'Lamia'); assert.equal(l.phone, '01755500000'); assert.equal(l.orders, 1); assert.equal(l.revenue, 2000); assert.equal(l.landing, '/products/serum');
+  assert.equal(d.bySource.find((x) => x.source === 'Direct').n, 1);
+});
