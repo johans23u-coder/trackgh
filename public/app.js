@@ -51,6 +51,25 @@ const views = {
     ${table(['When', 'Event', 'Detail', 'Page', 'Customer'], l.recent.map((r) => `<tr><td>${ago(r.t)}</td><td>${evPill(r.e)}</td><td>${esc(r.name || (r.q ? `“${r.q}”` : '') || '')}${r.value ? ` · <b>${tk(r.value)}</b>` : ''}</td><td><code>${esc(r.p)}</code></td><td>${esc(r.u || '—')}</td></tr>`))}
     <p class="muted small">Refreshes every 15 seconds.</p>`;
   },
+  async alerts() {
+    const st = new URLSearchParams(location.hash.split('?')[1] || '').get('status') || 'new';
+    const d = await api(`alerts?status=${st}`);
+    abadge(d.counts.new);
+    const SEV = { high: ['bad', 'High'], medium: ['warn', 'Medium'], low: ['blue', 'Low'] };
+    const chip = (k, label, n) => `<a class="chip ${st === k ? 'on' : ''}" href="#alerts?status=${k}">${label}${n != null ? ` <b>${n}</b>` : ''}</a>`;
+    return `<p class="muted small">Possible fraud, fake orders, spam, copy / phishing sites and hacking attempts, found automatically. Check each one; ban the IP if it is clearly abuse.</p>
+    <div class="chips">${chip('new', 'New', d.counts.new)}${chip('seen', 'Seen', d.counts.seen)}${chip('dismissed', 'Dismissed', d.counts.dismissed)}${chip('all', 'All')}${st === 'new' && d.counts.new ? '<button class="mini" id="allseen" style="margin-left:auto">Mark all as seen</button>' : ''}</div>
+    ${d.alerts.length ? d.alerts.map((a) => `<div class="acard ${a.severity}">
+      <div class="ohead"><div><span class="pill ${SEV[a.severity][0]}">${SEV[a.severity][1]}</span> <b>${esc(a.title)}</b>${a.count > 1 ? ` <span class="muted small">×${a.count}</span>` : ''}<br><small class="muted">${when(a.at)}${a.count > 1 ? ` · last ${ago(a.lastAt)}` : ` · ${ago(a.at)}`}</small></div></div>
+      <p class="adetail">${esc(a.detail)}</p>
+      <div class="oacts">
+        ${a.ip ? `<code>${esc(a.ip)}</code> ${a.banned ? '<span class="pill bad">Banned</span>' : `<button class="mini bad" data-ban="${esc(a.ip)}" data-who="${esc(a.title)}">Ban IP</button>`} <a class="mini" href="#visitors?q=${encodeURIComponent(a.ip)}">Visitor</a>` : ''}
+        ${a.phone ? `<a class="mini" href="tel:${esc(a.phone)}">📞 ${esc(a.phone)}</a>` : ''}
+        ${a.order ? `<a class="mini" href="#orders?status=all">Order ${esc(a.order)}</a>` : ''}
+        <span style="flex:1"></span>
+        ${a.status !== 'seen' ? `<button class="mini" data-ast="seen" data-id="${esc(a.id)}">✓ Seen</button>` : ''}${a.status !== 'dismissed' ? `<button class="mini" data-ast="dismissed" data-id="${esc(a.id)}">Dismiss</button>` : ''}${a.status !== 'new' ? `<button class="mini" data-ast="new" data-id="${esc(a.id)}">Back to new</button>` : ''}
+      </div></div>`).join('') : `<div class="box empty">${st === 'new' ? '✓ No new alerts.' : 'Nothing here.'}</div>`}`;
+  },
   async orders() {
     const st = new URLSearchParams(location.hash.split('?')[1] || '').get('status') || 'new';
     const d = await api(`orders?status=${st === 'all' ? '' : st}`);
@@ -135,6 +154,9 @@ const views = {
 
 function badge(n) { const b = document.getElementById('obadge'); if (!b) return; b.hidden = !n; b.textContent = n || ''; }
 async function pollOrders() { try { const r = await fetch('/api/orders?status=new'); if (r.ok) badge((await r.json()).counts.new); } catch { /* ignore */ } }
+function abadge(n) { const b = document.getElementById('abadge'); if (!b) return; b.hidden = !n; b.textContent = n || ''; }
+async function pollAlerts() { try { const r = await fetch('/api/alerts?status=new'); if (r.ok) abadge((await r.json()).counts.new); } catch { /* ignore */ } }
+pollAlerts(); setInterval(pollAlerts, 60000);
 pollOrders(); setInterval(pollOrders, 60000);
 let timer;
 async function render() {
@@ -143,7 +165,12 @@ async function render() {
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.t === tab));
   $range.disabled = ['live', 'carts', 'events'].includes(tab);
   try { $view.innerHTML = await (views[tab] || views.overview)(); } catch (e) { if (e.message !== 'login') $view.innerHTML = '<p class="pad">Could not load — try again.</p>'; }
-  if (tab === 'visitors') wireVisitors();
+  if (tab === 'visitors' || tab === 'alerts') wireVisitors();
+  if (tab === 'alerts') {
+    const setA = (id, status) => fetch(`/api/alerts/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ status }) });
+    $view.querySelectorAll('[data-ast]').forEach((b) => b.addEventListener('click', async () => { await setA(b.dataset.id, b.dataset.ast); render(); }));
+    document.getElementById('allseen')?.addEventListener('click', async () => { await setA('all-new', 'seen'); render(); });
+  }
   if (tab === 'orders') {
     $view.querySelectorAll('[data-ost]').forEach((b) => b.addEventListener('click', async () => {
       if (b.dataset.ost === 'cancelled' && !confirm(`Cancel order ${b.dataset.no}?`)) return;
@@ -154,7 +181,7 @@ async function render() {
   }
   if (tab === 'events') document.getElementById('ef')?.addEventListener('submit', (ev) => { ev.preventDefault(); location.hash = `events?${new URLSearchParams(new FormData(ev.target))}`; });
   if (tab === 'live' || tab === 'carts') timer = setTimeout(render, 15000);
-  if (tab === 'orders' && !document.querySelector('.onote:focus')) timer = setTimeout(render, 60000);
+  if ((tab === 'orders' && !document.querySelector('.onote:focus')) || tab === 'alerts') timer = setTimeout(render, 60000);
 }
 async function banCall(body) {
   const r = await fetch('/api/bans', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify(body) });

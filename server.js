@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const net = require('node:net');
 const { execFile } = require('node:child_process');
 const { createOrders } = require('./orders.js');
+const { createAlerts } = require('./alerts.js');
 
 // ---------- settings ----------
 function loadEnv(file) {
@@ -51,6 +52,7 @@ const dayFile = (key) => path.join(CFG.dataDir, `events-${key}.ndjson`);
 const CARTS = path.join(CFG.dataDir, 'carts.json');
 const BANS = path.join(CFG.dataDir, 'bans.json');
 const guestOrders = createOrders({ dataDir: CFG.dataDir, backend: CFG.backend });
+const alerts = createAlerts({ dataDir: CFG.dataDir });
 const clip = (v, n = 200) => (v == null ? undefined : String(v).slice(0, n));
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : undefined);
 function send(res, status, body, headers = {}) {
@@ -207,6 +209,7 @@ function collect(ev, req) {
     const key = row.u?.id || row.u?.phone || row.v;
     if (key && carts[key]) { carts[key].purchasedAt = row.t; cartsDirty = true; }
   }
+  try { alerts.onEvent(row); } catch { /* never block collecting */ }
   fs.appendFile(dayFile(dayKey(row.t)), `${JSON.stringify(row)}\n`, () => {});
 }
 
@@ -387,8 +390,8 @@ const server = http.createServer(async (req, res) => {
       const cors = okOrigin ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin' } : {};
       if (req.method === 'OPTIONS') return send(res, 204, '', cors);
       if (req.method !== 'POST') return send(res, 405, 'POST only', cors);
-      if (!okOrigin) return send(res, 403, 'origin not allowed');
-      if (!allow(`c:${clientIp(req)}`, 240)) return send(res, 429, 'slow down', cors);
+      if (!okOrigin) { alerts.onUnknownOrigin(origin, clientIp(req), 'Tracking events'); return send(res, 403, 'origin not allowed'); }
+      if (!allow(`c:${clientIp(req)}`, 240)) { alerts.onEventFlood(clientIp(req)); return send(res, 429, 'slow down', cors); }
       const body = await readBody(req);
       let data; try { data = JSON.parse(body); } catch { return send(res, 400, 'bad json', cors); }
       for (const ev of Array.isArray(data) ? data.slice(0, 20) : [data]) if (ev && typeof ev === 'object') collect(ev, req);
@@ -401,13 +404,14 @@ const server = http.createServer(async (req, res) => {
       const cors = okOrigin ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin' } : {};
       if (req.method === 'OPTIONS') return send(res, 204, '', cors);
       if (req.method !== 'POST') return send(res, 405, { error: 'POST only' }, cors);
-      if (!okOrigin) return send(res, 403, { error: 'origin not allowed' });
+      if (!okOrigin) { alerts.onUnknownOrigin(origin, clientIp(req), 'An order'); return send(res, 403, { error: 'origin not allowed' }); }
       const ip = clientIp(req);
       if (ipBanned(ip)) return send(res, 403, { error: 'Not allowed' }, cors);
-      if (!allow(`o:${ip}`, 10)) return send(res, 429, { error: 'Too many orders — please wait a minute' }, cors);
+      if (!allow(`o:${ip}`, 10)) { alerts.onOrderFlood(ip); return send(res, 429, { error: 'Too many orders — please wait a minute' }, cors); }
       let b; try { b = JSON.parse(await readBody(req, 2 * 1024 * 1024)); } catch { return send(res, 400, { error: 'Bad order' }, cors); }
       const r = await guestOrders.place(b, { ip, v: b?.v });
       if (r.error) return send(res, r.status || 400, { error: r.error }, cors);
+      try { alerts.onGuestOrder(r.order, guestOrders.all()); } catch { /* ignore */ }
       return send(res, 200, { id: r.order.no, total: r.order.total }, cors);
     }
     if (p === '/health') return send(res, 200, { ok: true });
@@ -417,7 +421,7 @@ const server = http.createServer(async (req, res) => {
       if (!allow(`l:${clientIp(req)}`, 10)) return send(res, 429, { error: 'Too many tries — wait a minute' });
       const b = new URLSearchParams(await readBody(req, 4096));
       if (!CFG.pass) return send(res, 500, { error: 'ADMIN_PASSWORD is not set on the server' });
-      if (!safeEq(b.get('user') || '', CFG.user) || !safeEq(b.get('password') || '', CFG.pass)) return send(res, 401, { error: 'Wrong username or password' });
+      if (!safeEq(b.get('user') || '', CFG.user) || !safeEq(b.get('password') || '', CFG.pass)) { alerts.onLoginFail(clientIp(req)); return send(res, 401, { error: 'Wrong username or password' }); }
       const tok = sign({ u: CFG.user, exp: now() + 7 * 86400000 });
       return send(res, 200, { ok: true }, { 'Set-Cookie': `ght=${tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 86400}${CFG.secureCookie ? '; Secure' : ''}` });
     }
@@ -436,6 +440,14 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/searches') return send(res, 200, searches(range));
       if (p === '/api/carts') return send(res, 200, cartList());
       if (p === '/api/events') return send(res, 200, events(url.searchParams));
+      if (p === '/api/alerts' && req.method === 'GET') return send(res, 200, { alerts: alerts.list(url.searchParams.get('status') || 'new').map((a) => ({ ...a, banned: ipBanned(a.ip) })), counts: alerts.counts() });
+      const am = p.match(/^\/api\/alerts\/([\w-]+)$/);
+      if (am && req.method === 'POST') {
+        if (req.headers['x-gh'] !== '1') return send(res, 403, { error: 'bad request' });
+        let b; try { b = JSON.parse(await readBody(req, 2048)); } catch { return send(res, 400, { error: 'bad json' }); }
+        const n = alerts.setStatus(am[1], b.status);
+        return n === null ? send(res, 400, { error: 'bad status' }) : send(res, 200, { ok: true, changed: n });
+      }
       if (p === '/api/orders' && req.method === 'GET') return send(res, 200, { orders: guestOrders.list(url.searchParams.get('status') || ''), counts: guestOrders.counts() });
       const om = p.match(/^\/api\/orders\/(G-\d+)(\/file)?$/);
       if (om && om[2]) {

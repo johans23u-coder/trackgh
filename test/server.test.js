@@ -164,3 +164,43 @@ test('Guest orders: checked against the shop prices, stored, shown and updated i
   await fetch(`${base}/api/bans`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ ip: '192.0.2.50' }) });
   assert.equal((await order(good, '192.0.2.50')).status, 403);
 });
+
+test('Alerts: reused TrxID, spam from one IP, copy/phishing site, password guessing, hacking search; seen/dismiss', async () => {
+  const order = (body, ip) => fetch(`${base}/order`, { method: 'POST', headers: { Origin: ORIGIN, 'X-Forwarded-For': ip }, body: JSON.stringify(body) });
+  const base1 = { fullName: 'Spam One', district: 'Dhaka', thanaUpazila: 'Uttara', areaRoadVillage: 'Sector 7', shippingArea: 'dhaka_city', items: [{ productId: 294, quantity: 1 }] };
+  const bk = { paymentMethod: 'bkash', senderNumber: '01900000000', transactionId: 'TRX999AAA', confirmationChecked: true };
+  assert.equal((await order({ ...base1, ...bk, phone: '01911111111' }, '203.0.113.77')).status, 200);
+  assert.equal((await order({ ...base1, ...bk, fullName: 'Spam Two', phone: '01922222222' }, '203.0.113.77')).status, 200);
+  assert.equal((await order({ ...base1, paymentMethod: 'cod', fullName: 'Spam Three', phone: '01933333333' }, '203.0.113.77')).status, 200);
+  // a cloned site posting to the tracker
+  assert.equal((await fetch(`${base}/c`, { method: 'POST', headers: { Origin: 'https://garnishhunt-offer.shop', 'X-Forwarded-For': '198.18.0.5' }, body: '{"e":"PageView"}' })).status, 403);
+  // password guessing
+  for (let i = 0; i < 5; i++) await fetch(`${base}/login`, { method: 'POST', headers: { 'X-Forwarded-For': '198.18.0.9' }, body: new URLSearchParams({ user: 'admin', password: `guess${i}` }) });
+  // hacking attempt in search
+  await send({ e: 'Search', v: 'hx', s: 'hs', p: '/', params: { search_string: "' OR 1=1 --" } });
+  await sleep(300);
+
+  let a = await (await get('/api/alerts')).json();
+  const rule = (r) => a.alerts.find((x) => x.rule === r);
+  assert.ok(rule('txid_reused'), 'reused TrxID'); assert.equal(rule('txid_reused').severity, 'high'); assert.match(rule('txid_reused').detail, /TRX999AAA/);
+  assert.ok(rule('orders_per_ip')); assert.equal(rule('orders_per_ip').ip, '203.0.113.77');
+  assert.ok(rule('phones_per_ip'), '3 phones from one IP');
+  assert.ok(a.alerts.some((x) => x.rule === 'unknown_site' && /garnishhunt-offer\.shop/.test(x.title)));
+  assert.equal(rule('login_fail').ip, '198.18.0.9');
+  assert.ok(rule('probe_search'));
+  assert.equal(a.counts.new, a.alerts.length);
+
+  // same thing again is counted on the existing alert, not added twice
+  await fetch(`${base}/c`, { method: 'POST', headers: { Origin: 'https://garnishhunt-offer.shop' }, body: '{}' });
+  a = await (await get('/api/alerts')).json();
+  const clone = a.alerts.filter((x) => x.rule === 'unknown_site' && /offer\.shop/.test(x.title));
+  assert.equal(clone.length, 1); assert.equal(clone[0].count, 2);
+
+  const set = (id, status, h = { 'X-GH': '1' }) => fetch(`${base}/api/alerts/${id}`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', ...h }, body: JSON.stringify({ status }) });
+  assert.equal((await set(rule('probe_search').id, 'dismissed', {})).status, 403);
+  assert.equal((await set(rule('probe_search').id, 'dismissed')).status, 200);
+  assert.equal((await set('all-new', 'seen')).status, 200);
+  a = await (await get('/api/alerts?status=all')).json();
+  assert.equal(a.counts.new, 0); assert.equal(a.counts.dismissed, 1);
+  assert.equal((await fetch(`${base}/api/alerts`)).status, 401, 'needs login');
+});
