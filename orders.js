@@ -103,7 +103,7 @@ function createOrders({ dataDir, backend, fetchImpl = globalThis.fetch }) {
   }
   const filePath = (no) => { const o = orders.find((x) => x.no === no); return o?.payment?.file ? path.join(SHOTS, o.payment.file) : null; };
   const counts = () => Object.fromEntries(STATUSES.map((k) => [k, orders.filter((o) => o.status === k).length]));
-  return { place, list, update, filePath, counts };
+  return { place, list, update, filePath, counts, all: () => orders };
 }
 
 module.exports = { createOrders, SHIPPING, STATUSES };
