@@ -147,6 +147,18 @@ const views = {
     const label = { active: '<span class="pill blue">Shopping now</span>', abandoned: '<span class="pill bad">Abandoned</span>', ordered: '<span class="pill ok">Ordered</span>' };
     return `<div class="cards"><div class="card"><small>Shopping now</small><b>${counts.active}</b></div><div class="card hi"><small>Abandoned carts</small><b>${counts.abandoned}</b></div><div class="card"><small>Ordered</small><b>${counts.ordered}</b></div>
       <div class="card"><small>Value in abandoned carts</small><b>${tk(c.filter((x) => x.status === 'abandoned').reduce((s, x) => s + x.value, 0))}</b></div></div>
+    <h2>Where carts come from <small class="muted">(guests and signed-in customers)</small></h2>
+    ${(() => { // carts grouped by source: direct, ads, Google, Facebook / Instagram …
+      const by = new Map();
+      for (const x of c) {
+        const k = x.source ? x.source.label : 'Unknown';
+        const g = by.get(k) || { k, carts: 0, guests: 0, users: 0, value: 0, ordered: 0 };
+        g.carts++; g[x.u ? 'users' : 'guests']++; g.value += x.value; if (x.status === 'ordered') g.ordered++;
+        by.set(k, g);
+      }
+      const rows = [...by.values()].sort((a, b) => b.carts - a.carts);
+      return table(['Source', '#Carts', '#Guests', '#Signed in', '#Ordered', '#Value'], rows.map((g) => `<tr><td><b>${esc(g.k)}</b></td><td class="r">${n0(g.carts)}</td><td class="r">${n0(g.guests)}</td><td class="r">${n0(g.users)}</td><td class="r">${n0(g.ordered)}</td><td class="r">${tk(g.value)}</td></tr>`));
+    })()}
     <h2>Customers' carts <small class="muted">(signed-in customers and guests; abandoned = untouched for 1 hour)</small></h2>
     ${c.length ? c.map((x) => `<div class="cartcard ${x.status}"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><div><b>${esc(x.u?.name || 'Guest')}</b> ${x.u ? '' : '<span class="pill blue">guest</span>'} ${x.u?.phone ? `· <a href="tel:${esc(x.u.phone)}">${esc(x.u.phone)}</a>` : ''}<br><small class="muted">updated ${ago(x.updated)}</small>
       <div class="cart-meta">${x.ip ? `<span>🌐 IP <b>${esc(x.ip)}</b></span>` : ''}<span>📍 Source <b>${esc(x.source ? x.source.label : 'Unknown')}</b>${x.source?.detail ? ` · ${esc(x.source.detail)}` : ''}</span>${x.d ? `<span>📱 ${esc(x.d)}</span>` : ''}</div></div><div class="r">${label[x.status]}<br><b>${tk(x.value)}</b></div></div>
