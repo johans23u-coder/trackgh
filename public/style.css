@@ -71,3 +71,4 @@ tr.banned td{background:#fdf3f2}
 .acard.high{border-left-color:var(--bad);background:linear-gradient(90deg,#fff6f5,var(--card) 40%)}.acard.low{border-left-color:var(--blue)}
 .adetail{margin:6px 0 4px;color:#3b3437;font-size:.92rem}
 a.mini{text-decoration:none;color:var(--ink);display:inline-block}
+.cart-meta{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:4px;font-size:.85rem;color:var(--muted)}.cart-meta b{color:inherit;font-weight:700}
