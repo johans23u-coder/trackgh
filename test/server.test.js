@@ -94,6 +94,19 @@ test('events flow into overview, funnel, products, sources, searches, carts, liv
   assert.equal(c.find((x) => x.u.name === 'Rina').status, 'ordered');
   assert.equal(c.find((x) => x.u.name === 'Tania').status, 'active'); assert.equal(c.find((x) => x.u.name === 'Tania').value, 1798);
 
+  // guest cart (not signed in): shown with IP, device and source; the first source stays
+  await send({ e: 'CartSnapshot', v: 'g1', s: 'gs1', src: { utm_source: 'facebook', utm_medium: 'paid', utm_campaign: 'Winter Sale', landing: '/' }, items: [{ id: '294', name: 'Rose Toner', qty: 1, price: 899 }] });
+  await send({ e: 'CartSnapshot', v: 'g1', s: 'gs2', src: { landing: '/cart' }, items: [{ id: '294', name: 'Rose Toner', qty: 2, price: 899 }] });
+  await sleep(100);
+  const g = (await (await get('/api/carts')).json()).find((x) => x.v === 'g1');
+  assert.equal(g.u, undefined); assert.equal(g.value, 1798); assert.equal(g.ip, '127.0.0.1'); assert.equal(g.d, 'mobile');
+  assert.equal(g.source.label, 'Facebook / Instagram ad'); assert.equal(g.source.detail, 'Winter Sale');
+  // the guest signs in: the guest cart becomes hers (same source and IP), not left behind as a guest cart
+  await send({ e: 'CartSnapshot', v: 'g1', s: 'gs3', u: { id: '99', name: 'Mim', phone: '01911000000' }, items: [{ id: '294', name: 'Rose Toner', qty: 2, price: 899 }] });
+  await sleep(100);
+  const after = await (await get('/api/carts')).json();
+  assert.ok(!after.some((x) => x.key === 'g1')); assert.equal(after.find((x) => x.key === '99').source.label, 'Facebook / Instagram ad');
+
   const l = await (await get('/api/live')).json();
   assert.equal(l.active.length, 2);
 

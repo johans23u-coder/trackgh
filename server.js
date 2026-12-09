@@ -202,7 +202,12 @@ function collect(ev, req) {
   if (e === 'CartSnapshot') {
     const key = row.u?.id || row.u?.phone || row.v; if (!key) return;
     const items = cleanCart(ev.items);
-    if (items.length) carts[key] = { key, u: row.u, v: row.v, items, value: items.reduce((s, i) => s + i.price * i.qty, 0), updated: row.t, purchasedAt: carts[key]?.purchasedAt };
+    const guest = row.u && row.v && carts[row.v] && !carts[row.v].u ? carts[row.v] : null; // signed in now: their guest cart becomes theirs
+    if (guest) delete carts[row.v];
+    const prev = carts[key] || guest || {};
+    // guests too: keyed by visitor id; keep the IP, device and where the visitor came from (first known source stays)
+    const src = prev.src && (prev.src.utm_source || prev.src.ref || prev.src.fbclid || prev.src.gclid) ? prev.src : row.src || prev.src;
+    if (items.length) carts[key] = { key, u: row.u, v: row.v, items, value: items.reduce((s, i) => s + i.price * i.qty, 0), updated: row.t, purchasedAt: prev.purchasedAt, ip: row.ip || prev.ip, d: row.d || prev.d, src };
     else if (carts[key] && !(carts[key].purchasedAt && row.t - carts[key].purchasedAt < 10 * 60000)) carts[key] = { ...carts[key], items: [], value: 0, updated: row.t }; // emptied (kept for 10 min after an order, so it shows as Ordered)
     cartsDirty = true;
     return; // cart snapshots are state, not events
@@ -393,6 +398,7 @@ function cartList() {
   const t = now();
   return Object.values(carts).filter((c) => c.items?.length).map((c) => ({
     ...c, status: c.purchasedAt && c.purchasedAt >= c.updated ? 'ordered' : t - c.updated > 60 * 60000 ? 'abandoned' : 'active',
+    source: c.src ? channelOf({ src: c.src }) : null, sourceName: c.src ? sourceOf({ src: c.src }) : '',
   })).sort((a, b) => b.updated - a.updated);
 }
 function events(q) {
