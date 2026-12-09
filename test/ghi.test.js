@@ -98,6 +98,9 @@ test('overview, search, products and real-time from real events (incl. the shop�
   // save a synonym group → searches are grouped
   const save = await fetch(`${base}/api/ghi/synonyms`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ synonyms: [{ name: 'Sunscreen', terms: ['sunblock', 'সানস্ক্রিন', 'sunscren'] }] }) });
   assert.equal(save.status, 200);
+  // the website reads the groups without logging in (search words only)
+  const pub = await (await fetch(`${base}/search-synonyms`)).json();
+  assert.deepEqual(pub.synonyms[0].terms.sort(), ['sunscreen', 'sunblock', 'সানস্ক্রিন', 'sunscren'].sort());
   s = await get('/api/ghi/search?range=today');
   const grp = s.terms.find((x) => x.term === 'sunscreen'); assert.equal(grp.searches, 3); assert.equal(grp.grouped, true); assert.equal(grp.zero, 2);
   assert.equal((await fetch(`${base}/api/ghi/synonyms`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{"synonyms":[]}' })).status, 403);

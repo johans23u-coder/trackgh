@@ -498,6 +498,8 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   try {
+    // the website's search reads the synonym groups saved in Search Intelligence (search words only, no visitor data)
+    if (p === '/search-synonyms' && req.method === 'GET') return send(res, 200, { synonyms: ghi.getSynonyms() }, { 'Cache-Control': 'public, max-age=60' });
     // collector (from the website)
     if (p === '/c') {
       const origin = req.headers.origin || '';

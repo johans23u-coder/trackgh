@@ -369,7 +369,8 @@ function createGhi({ dataDir, tz = 360, legacyDay, sourceOf, channelOf, now = ()
   const detailIn = (list) => { const out = { clicks: [], perf: [], layout: [], invalid: [], errors: [], lists: [], rage: [] }; for (const k of list) { const d = daySummary(k).detail || {}; for (const key of Object.keys(out)) if (d[key]) out[key].push(...d[key]); } return out; };
   const exp = createExperience({ range, sessionsIn, detailIn, namesIn, pct, avg, change, tally, now, dayKey });
 
-  return { collect, overview, realtime, searches, saveSynonyms, products, quality, daySummary, range, ...exp };
+  const getSynonyms = () => synonyms.map((g) => ({ name: g.name, terms: [...new Set([g.name, ...g.terms])] }));
+  return { collect, overview, realtime, searches, saveSynonyms, getSynonyms, products, quality, daySummary, range, ...exp };
 }
 
 module.exports = { createGhi, NAMES, SCHEMA };
