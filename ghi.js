@@ -8,9 +8,13 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { featureOf, createExperience } = require('./ghi-experience');
 
 const SCHEMA = 1;
-const NAMES = new Set(['session_start', 'page_view', 'page_engagement', 'search_results', 'search_click', 'product_click', 'js_error', 'resource_error']);
+const NAMES = new Set(['session_start', 'page_view', 'page_engagement', 'search_results', 'search_click', 'product_click', 'js_error', 'resource_error',
+  // Phase 2 — website experience
+  'click', 'rage_click', 'perf', 'layout_issue', 'form_invalid', 'list_results']);
+const SUMV = 2; // version of the saved per-day summaries (older ones are rebuilt from the raw events)
 const TPL = new Set(['home', 'product', 'collection', 'search', 'cart', 'checkout', 'order-success', 'content', 'sparkles', 'account', 'support', 'admin', 'info']);
 const BOT = /bot|crawl|spider|slurp|facebookexternalhit|preview|headless|lighthouse|python-requests|curl|wget/i;
 const H = 3600000; const DAY = 86400000;
@@ -43,6 +47,7 @@ function createGhi({ dataDir, tz = 360, legacyDay, sourceOf, channelOf, now = ()
       if (v === null || typeof v === 'boolean') out[k] = v;
       else if (typeof v === 'number') out[k] = Number.isFinite(v) ? Math.round(v * 100) / 100 : null;
       else if (typeof v === 'string') out[k] = k === 'q' || k === 'msg' ? clean(v, k === 'q' ? 100 : 200) : str(v, 200);
+      else if (Array.isArray(v)) out[k] = v.slice(0, 20).map((x) => (x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).slice(0, 6).filter(([a]) => /^[a-z_]{1,12}$/.test(a)).map(([a, b]) => [a, typeof b === 'number' ? (Number.isFinite(b) ? Math.round(b) : null) : str(b, 120)])) : str(x, 60))).filter((x) => x != null);
       else if (k === 'filters' && typeof v === 'object') out.filters = Object.fromEntries(Object.entries(v).slice(0, 8).map(([a, b]) => [str(a, 20), b == null ? null : str(b, 30)]));
     }
     return out;
@@ -96,23 +101,43 @@ function createGhi({ dataDir, tz = 360, legacyDay, sourceOf, channelOf, now = ()
   /** Sessions of one day (internal staff traffic left out), merged with the shop's existing events. */
   function daySummary(k) {
     const today = dayKey(now());
-    if (k < today) { try { return JSON.parse(fs.readFileSync(sumFile(k), 'utf8')); } catch { /* build below */ } }
+    if (k < today) { try { const saved = JSON.parse(fs.readFileSync(sumFile(k), 'utf8')); if (saved.ver === SUMV) return saved; } catch { /* build below */ } }
     let size = -1; try { size = fs.statSync(file(k)).size; } catch { /* no file */ }
     const legacy = legacyDay(k);
     const c = cache.get(k);
     if (c && c.sum && c.size === size && c.lsize === legacy.length) return c.sum;
     const rows = rawDay(k).filter((r) => !r.int);
     const sessions = {};
-    const S = (r) => (sessions[r.s] ||= { s: r.s, v: r.v, start: r.t, end: r.t, pages: [], dev: r.dev, br: r.br, os: r.os, src: r.src || {}, isNew: null, visitN: null, landing: null, searches: [], clicks: 0, errors: 0, products: [], adds: 0, purchases: 0, revenue: 0, checkout: false, active: 0, ip: r.ip || null, events: 0 });
+    const S = (r) => (sessions[r.s] ||= { s: r.s, v: r.v, start: r.t, end: r.t, pages: [], dev: r.dev, br: r.br, os: r.os, src: r.src || {}, isNew: null, visitN: null, landing: null, searches: [], clicks: 0, errors: 0, products: [], adds: 0, purchases: 0, revenue: 0, checkout: false, active: 0, ip: r.ip || null, events: 0, rage: 0, dead: 0, taps: 0, backs: 0, reloads: 0, invalid: 0, layout: 0, filtersUsed: 0, features: [], lcp: null });
+    // day-level detail for heatmaps, speed, errors and forms (Phase 2)
+    const D = { clicks: [], perf: [], layout: [], invalid: [], errors: [], lists: [], rage: [] };
     for (const r of rows) {
       const x = S(r); x.start = Math.min(x.start, r.t); x.end = Math.max(x.end, r.t); x.events++;
       if (r.n === 'session_start') { x.isNew = !!r.m.new_visitor; x.visitN = r.m.visit_n || null; x.landing = r.m.landing || r.path; }
-      else if (r.n === 'page_view') { x.pages.push({ t: r.t, path: r.path, tpl: r.tpl, active: 0, product: r.m.product || null, q: r.m.q || null }); if (r.tpl === 'checkout') x.checkout = true; }
-      else if (r.n === 'page_engagement') { const pg = [...x.pages].reverse().find((p) => p.path === r.path); if (pg) pg.active += r.m.active_s || 0; x.active += r.m.active_s || 0; }
+      else if (r.n === 'page_view') {
+        const f = r.m.filters && (r.m.filters.sort || r.m.filters.min || r.m.filters.max || (r.m.filters.page && r.m.filters.page !== '1')) ? r.m.filters : null;
+        x.pages.push({ t: r.t, path: r.path, tpl: r.tpl, active: 0, product: r.m.product || null, q: r.m.q || null, nav: r.m.nav || null, filters: f, category: r.m.category || null });
+        if (r.tpl === 'checkout') x.checkout = true;
+        if (r.m.nav === 'back_forward') x.backs++; if (r.m.nav === 'reload') x.reloads++; if (f) x.filtersUsed++;
+      }
+      else if (r.n === 'page_engagement') {
+        const pg = [...x.pages].reverse().find((p) => p.path === (r.m.path || r.path)); x.active += r.m.active_s || 0;
+        if (pg) { pg.active += r.m.active_s || 0; if (r.m.scroll != null) pg.scroll = Math.max(pg.scroll || 0, r.m.scroll); if (Array.isArray(r.m.sections_all)) { pg.secAll = r.m.sections_all; pg.secSeen = r.m.sections || []; } if (r.m.clicks != null) pg.clicks = r.m.clicks; }
+      }
+      else if (r.n === 'click') {
+        x.taps++; if (r.m.dead) x.dead++;
+        D.clicks.push({ s: r.s, p: r.m.path || r.path, tpl: r.tpl, d: r.dev, x: r.m.x, y: r.m.y, c: r.m.comp || '', r: r.m.region || 'main', dead: r.m.dead ? 1 : 0, small: r.m.small ? 1 : 0, fold: r.m.fold ? 1 : 0, t: r.t });
+        const pg = [...x.pages].reverse().find((p) => p.path === (r.m.path || r.path)); if (pg) (pg.events ||= []).push({ t: r.t, k: r.m.dead ? 'dead' : 'click', c: r.m.comp || '' });
+      }
+      else if (r.n === 'rage_click') { x.rage++; D.rage.push({ s: r.s, p: r.m.path || r.path, d: r.dev, c: r.m.comp || '', r: r.m.region || 'main', t: r.t }); const pg = [...x.pages].reverse().find((p) => p.path === (r.m.path || r.path)); if (pg) (pg.events ||= []).push({ t: r.t, k: 'rage', c: r.m.comp || '' }); }
+      else if (r.n === 'perf') { if (r.m.lcp) x.lcp = r.m.lcp; D.perf.push({ s: r.s, p: r.m.path || r.path, tpl: r.m.tpl || r.tpl, d: r.dev, br: r.br, lcp: r.m.lcp, cls: r.m.cls, inp: r.m.inp, fcp: r.m.fcp, ttfb: r.m.ttfb, load: r.m.load, net: r.m.net, slow: r.m.slow || [], t: r.t }); }
+      else if (r.n === 'layout_issue') { x.layout++; D.layout.push({ s: r.s, p: r.m.path || r.path, d: r.dev, vw: r.vw, by: r.m.by, el: r.m.el, br: r.br, t: r.t }); }
+      else if (r.n === 'form_invalid') { x.invalid++; D.invalid.push({ s: r.s, p: r.m.path || r.path, d: r.dev, f: r.m.field, why: r.m.why, t: r.t }); }
+      else if (r.n === 'list_results') D.lists.push({ s: r.s, cat: r.m.category, f: r.m.filters || {}, n: r.m.results, t: r.t });
       else if (r.n === 'search_results') x.searches.push({ t: r.t, q: r.m.q, results: r.m.results, ms: r.m.ms, clicked: null, productAfter: false, cartAfter: false, dev: r.dev });
       else if (r.n === 'search_click') { x.clicks++; const sr = [...x.searches].reverse().find((q) => q.q === r.m.q && q.t <= r.t); if (sr) sr.clicked = { product: r.m.product, pos: r.m.pos }; }
       else if (r.n === 'product_click') x.clicks++;
-      else if (r.n === 'js_error' || r.n === 'resource_error') x.errors++;
+      else if (r.n === 'js_error' || r.n === 'resource_error') { x.errors++; D.errors.push({ s: r.s, n: r.n, p: r.path, d: r.dev, br: r.br, what: r.n === 'js_error' ? r.m.msg : `${r.m.kind || 'file'} ${r.m.src || ''}`, t: r.t }); }
     }
     // join the shop's existing events (product views, add to cart, orders) by session id
     const names = {};
@@ -122,14 +147,17 @@ function createGhi({ dataDir, tz = 360, legacyDay, sourceOf, channelOf, now = ()
       else if (r.e === 'AddToCart') { x.adds++; for (const sr of x.searches) if (sr.t <= r.t) sr.cartAfter = true; x.addSlugs = [...(x.addSlugs || []), String(r.p || '').split('/')[2] || null]; }
       else if (r.e === 'Purchase') { x.purchases++; x.revenue += r.params?.value || 0; }
     }
+    const clicksBy = {}; for (const c of D.clicks) (clicksBy[c.s] ||= []).push(c);
     for (const x of Object.values(sessions)) {
       x.pages.sort((a, b) => a.t - b.t);
       x.entry = x.pages[0]?.path || x.landing; x.exit = x.pages[x.pages.length - 1]?.path || null;
       x.channel = channelOf({ src: x.src, r: x.src?.ref }).label; x.channelKey = channelOf({ src: x.src, r: x.src?.ref }).key;
       x.engaged = x.active >= 10 || x.pages.length >= 2 || x.searches.length > 0 || x.products.length > 0 || x.adds > 0;
       x.productViews = Math.max(x.products.length, x.pages.filter((p) => p.tpl === 'product').length);
+      const comps = clicksBy[x.s] || [];
+      x.features = [...new Set(comps.map((c) => featureOf(c)).filter(Boolean))];
     }
-    const sum = { day: k, sessions: Object.values(sessions), names, built: now() };
+    const sum = { ver: SUMV, day: k, sessions: Object.values(sessions), names, detail: D, built: now() };
     cache.set(k, { ...(cache.get(k) || {}), size, lsize: legacy.length, rows: cache.get(k)?.rows, sum });
     if (k < today) { try { fs.writeFileSync(sumFile(k), JSON.stringify(sum)); } catch { /* ignore */ } }
     return sum;
@@ -232,9 +260,9 @@ function createGhi({ dataDir, tz = 360, legacyDay, sourceOf, channelOf, now = ()
         errors: x.rows.filter((r) => r.n === 'js_error' || r.n === 'resource_error').length, lastAt: last.t,
       };
     }).sort((a, b) => b.lastAt - a.lastAt);
-    const label = { page_view: 'Opened page', search_results: 'Searched', search_click: 'Clicked search result', product_click: 'Clicked product', js_error: 'Technical error', resource_error: 'Failed to load', session_start: 'Arrived', page_engagement: 'Left page' };
+    const label = { rage_click: 'Rage clicks', form_invalid: 'Form problem', layout_issue: 'Layout problem', page_view: 'Opened page', search_results: 'Searched', search_click: 'Clicked search result', product_click: 'Clicked product', js_error: 'Technical error', resource_error: 'Failed to load', session_start: 'Arrived', page_engagement: 'Left page' };
     const feed = [
-      ...rows.filter((r) => r.n !== 'page_engagement').map((r) => ({ t: r.t, v: r.v.slice(0, 8), what: label[r.n] || r.n, detail: r.n === 'search_results' ? `“${r.m.q}” → ${r.m.results ?? '?'} results` : r.n === 'search_click' ? `“${r.m.q}” → #${r.m.pos} ${r.m.product}` : r.n === 'product_click' ? r.m.product : r.n === 'js_error' ? r.m.msg : r.n === 'resource_error' ? `${r.m.kind} ${r.m.src}` : r.n === 'session_start' ? `from ${channelOf({ src: r.src, r: r.src?.ref }).label} · ${r.m.new_visitor ? 'new' : 'returning'}` : '', path: r.path, dev: r.dev, error: r.n.endsWith('error') })),
+      ...rows.filter((r) => !['page_engagement', 'click', 'perf', 'list_results'].includes(r.n)).map((r) => ({ t: r.t, v: r.v.slice(0, 8), what: label[r.n] || r.n, detail: r.n === 'search_results' ? `“${r.m.q}” → ${r.m.results ?? '?'} results` : r.n === 'search_click' ? `“${r.m.q}” → #${r.m.pos} ${r.m.product}` : r.n === 'product_click' ? r.m.product : r.n === 'js_error' ? r.m.msg : r.n === 'resource_error' ? `${r.m.kind} ${r.m.src}` : r.n === 'rage_click' ? `on “${r.m.comp}”` : r.n === 'form_invalid' ? `${r.m.field} (${r.m.why})` : r.n === 'layout_issue' ? `page ${r.m.by}px wider than screen` : r.n === 'session_start' ? `from ${channelOf({ src: r.src, r: r.src?.ref }).label} · ${r.m.new_visitor ? 'new' : 'returning'}` : '', path: r.path, dev: r.dev, error: r.n.endsWith('error') })),
       ...legacy.filter((r) => ['AddToCart', 'InitiateCheckout', 'Purchase'].includes(r.e)).map((r) => ({ t: r.t, v: String(r.v || '').slice(0, 8), what: { AddToCart: 'Added to cart', InitiateCheckout: 'Proceeded to checkout', Purchase: 'Placed order' }[r.e], detail: r.params?.content_name || (r.params?.value ? `৳${r.params.value}` : ''), path: r.p, dev: r.d })),
     ].sort((a, b) => b.t - a.t).slice(0, 80);
     return { active, feed, last30: rows.length };
@@ -336,7 +364,11 @@ function createGhi({ dataDir, tz = 360, legacyDay, sourceOf, channelOf, now = ()
     };
   }
 
-  return { collect, overview, realtime, searches, saveSynonyms, products, quality, daySummary, range };
+  // ---------- Phase 2: website experience reports ----------
+  const detailIn = (list) => { const out = { clicks: [], perf: [], layout: [], invalid: [], errors: [], lists: [], rage: [] }; for (const k of list) { const d = daySummary(k).detail || {}; for (const key of Object.keys(out)) if (d[key]) out[key].push(...d[key]); } return out; };
+  const exp = createExperience({ range, sessionsIn, detailIn, namesIn, pct, avg, change, tally, now, dayKey });
+
+  return { collect, overview, realtime, searches, saveSynonyms, products, quality, daySummary, range, ...exp };
 }
 
 module.exports = { createGhi, NAMES, SCHEMA };

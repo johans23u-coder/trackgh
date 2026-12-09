@@ -502,6 +502,8 @@ const server = http.createServer(async (req, res) => {
         if (p === '/api/ghi/search') return send(res, 200, ghi.searches(q));
         if (p === '/api/ghi/products') return send(res, 200, ghi.products(q));
         if (p === '/api/ghi/quality') return send(res, 200, ghi.quality(q));
+        const exp = { journeys: 'journeys', confusion: 'confusion', friction: 'friction', heatmaps: 'heatmaps', navigation: 'navigation', filters: 'filters', features: 'features', mobile: 'mobile', performance: 'performance' }[p.slice(9)];
+        if (exp) return send(res, 200, ghi[exp](q));
         if (p === '/api/ghi/synonyms' && req.method === 'POST') {
           if (req.headers['x-gh'] !== '1') return send(res, 403, { error: 'bad request' });
           let b; try { b = JSON.parse(await readBody(req, 64 * 1024)); } catch { return send(res, 400, { error: 'bad json' }); }
