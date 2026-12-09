@@ -18,10 +18,13 @@ function createOrders({ dataDir, backend, fetchImpl = globalThis.fetch }) {
   const save = () => { fs.writeFileSync(`${FILE}.tmp`, JSON.stringify(orders, null, 1)); fs.renameSync(`${FILE}.tmp`, FILE); };
   const s = (v, n) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
 
+  /** Any number is taken (Bangla or English digits, any length); a Bangladeshi mobile is tidied to 01XXXXXXXXX. Empty → null. */
   function phone(v) {
-    let p = String(v || '').replace(/[^\d+]/g, '');
-    if (p.startsWith('+880')) p = `0${p.slice(4)}`; else if (p.startsWith('880')) p = `0${p.slice(3)}`;
-    return /^01[3-9]\d{8}$/.test(p) ? p : null;
+    const raw = s(v, 40).replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+    let p = raw.replace(/[^\d+]/g, '');
+    if (p.startsWith('+880')) p = `0${p.slice(4)}`; else if (p.startsWith('00880')) p = `0${p.slice(5)}`; else if (p.startsWith('880')) p = `0${p.slice(3)}`;
+    if (/^01[3-9]\d{8}$/.test(p)) return p;
+    return raw || null; // any other number, kept as typed
   }
 
   async function backendCheck(items, ship, b) {
@@ -40,7 +43,7 @@ function createOrders({ dataDir, backend, fetchImpl = globalThis.fetch }) {
     const p = phone(b.phone);
     const f = { fullName: s(b.fullName, 80), district: s(b.district, 60), thanaUpazila: s(b.thanaUpazila, 80), areaRoadVillage: s(b.areaRoadVillage, 200), landmark: s(b.landmark, 160) };
     if (f.fullName.length < 2) return { error: 'Please enter your name', status: 400 };
-    if (!p) return { error: 'Please enter a valid phone number (01XXXXXXXXX)', status: 400 };
+    if (!p) return { error: 'Please enter your phone number', status: 400 };
     if (!f.district || !f.thanaUpazila || !f.areaRoadVillage) return { error: 'Please fill in your full address', status: 400 };
     const ship = SHIPPING[b.shippingArea]; if (!ship) return { error: 'Choose a delivery area', status: 400 };
     const pay = PAY[b.paymentMethod] ? b.paymentMethod : null; if (!pay) return { error: 'Choose a payment method', status: 400 };
