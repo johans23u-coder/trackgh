@@ -430,7 +430,49 @@ function events(q) {
   return { day, total: rows.length, rows: rows.slice(-300).reverse() };
 }
 
-ghi = createGhi({ dataDir: CFG.dataDir, tz: CFG.tz, legacyDay: (k) => readDay(k), sourceOf, channelOf });
+// ---------- searches that found nothing: kept for good in their own file (not cleaned up with the daily logs) ----------
+const NOTFOUND = path.join(CFG.dataDir, 'notfound-searches.ndjson');
+const nfRow = (r) => ({ t: r.t, q: String(r.m?.q || '').slice(0, 120), v: r.v, s: r.s, dev: r.dev, src: r.src, ip: r.ip });
+const isNotFound = (r) => r && r.n === 'search_results' && r.m && r.m.results === 0 && r.m.q && !r.int;
+function onGhiRow(r) { if (isNotFound(r)) fs.appendFileSync(NOTFOUND, `${JSON.stringify(nfRow(r))}\n`); }
+if (!fs.existsSync(NOTFOUND)) { // first start: bring in the ones already in the visitor logs
+  const old = [];
+  for (const f of fs.readdirSync(CFG.dataDir).filter((x) => /^ghi-\d{4}-\d{2}-\d{2}\.ndjson$/.test(x)).sort()) {
+    for (const line of fs.readFileSync(path.join(CFG.dataDir, f), 'utf8').split('\n')) { if (!line) continue; try { const r = JSON.parse(line); if (isNotFound(r)) old.push(JSON.stringify(nfRow(r))); } catch { /* skip */ } }
+  }
+  try { fs.writeFileSync(NOTFOUND, old.length ? `${old.join('\n')}\n` : ''); } catch { /* disk */ }
+}
+function notFoundRows(range) {
+  let rows = [];
+  try { rows = fs.readFileSync(NOTFOUND, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); } catch { /* none yet */ }
+  if (range !== 'all') {
+    const r = ghi.range(new URLSearchParams({ range }));
+    rows = rows.filter((x) => { const k = dayKey(x.t); return k >= r.from && k <= r.to; });
+  }
+  // who it was, where we know: a signed-in customer seen with the same visitor id
+  const who = {};
+  for (const c of Object.values(carts)) if (c.v && c.u) who[c.v] = c.u;
+  for (const r of rowsFor('90d')) if (r.v && r.u && (r.u.name || r.u.phone)) who[r.v] = r.u;
+  return rows.map((x) => ({ ...x, u: who[x.v] ? { name: who[x.v].name || null, phone: who[x.v].phone || null } : null, from: channelOf({ src: x.src || {} }).label }));
+}
+function notFound(range) {
+  const rows = notFoundRows(range);
+  const m = {};
+  for (const r of rows) { const k = r.q.trim().toLowerCase(); const x = (m[k] ||= { q: k, n: 0, last: 0, visitors: new Set() }); x.n++; x.last = Math.max(x.last, r.t); x.visitors.add(r.v); }
+  return {
+    total: rows.length,
+    top: Object.values(m).sort((a, b) => b.n - a.n || b.last - a.last).slice(0, 200).map((x) => ({ q: x.q, n: x.n, last: x.last, visitors: x.visitors.size })),
+    recent: rows.slice(-300).reverse(),
+  };
+}
+function notFoundCsv(range) {
+  const cell = (v) => { const t = String(v ?? ''); return /^[=+\-@]/.test(t) ? `"'${t.replace(/"/g, '""')}"` : /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const local = (t) => new Date(t + CFG.tz * 60000).toISOString().slice(0, 16).replace('T', ' ');
+  const lines = ['date_time,search,customer,phone,device,source,ip,visitor_id', ...notFoundRows(range).reverse().map((r) => [local(r.t), r.q, r.u?.name || 'Guest', r.u?.phone || '', r.dev || '', r.from, r.ip || '', r.v].map(cell).join(','))];
+  return `\ufeff${lines.join('\n')}\n`; // BOM: Excel reads Bangla correctly
+}
+
+ghi = createGhi({ dataDir: CFG.dataDir, tz: CFG.tz, legacyDay: (k) => readDay(k), sourceOf, channelOf, onRow: onGhiRow });
 
 // ---------- server ----------
 const PUB = path.join(__dirname, 'public');
@@ -518,7 +560,11 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/live') return send(res, 200, live());
       if (p === '/api/products') return send(res, 200, products(range));
       if (p === '/api/sources') return send(res, 200, sources(range));
-      if (p === '/api/searches') return send(res, 200, searches(range));
+      if (p === '/api/searches') return send(res, 200, { ...searches(range), notFound: notFound(range) });
+      if (p === '/api/searches-notfound.csv') {
+        const r = url.searchParams.get('range') === 'all' ? 'all' : range;
+        return send(res, 200, notFoundCsv(r), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="not-found-searches-${r}-${dayKey(now())}.csv"` });
+      }
       if (p === '/api/signups') return send(res, 200, signups(range));
       if (p === '/api/carts') return send(res, 200, cartList());
       if (p === '/api/events') return send(res, 200, events(url.searchParams));

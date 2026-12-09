@@ -168,7 +168,15 @@ const views = {
     const s = await api('searches');
     const person = (u) => (u ? `${esc(u.name || '')}${u.phone ? `${u.name ? '<br>' : ''}<a href="tel:${esc(u.phone)}"><small>${esc(u.phone)}</small></a>` : ''}` : '<span class="muted">Guest</span>');
     const then = (t) => (t === 'ordered' ? '<span class="pill ok">Ordered</span>' : t ? '<span class="pill warn">Added to cart</span>' : '<span class="muted">—</span>');
-    return `<h2>Who searched what <small class="muted">(newest first)</small></h2>
+    const nf = s.notFound || { total: 0, top: [], recent: [] };
+    return `<h2>🚫 Not found searches <small class="muted">(searches that showed no products · kept for good)</small></h2>
+    <p class="nf-bar"><b>${n0(nf.total)}</b> search${nf.total === 1 ? '' : 'es'} found nothing in this period
+      <a class="btn sm" href="/api/searches-notfound.csv?range=${encodeURIComponent($range.value)}" download>⬇ Export CSV</a>
+      <a class="btn sm ghost" href="/api/searches-notfound.csv?range=all" download>⬇ Export all</a></p>
+    ${table(['Search', '#Times', '#Visitors', 'Last'], nf.top.map((x) => `<tr><td><b>${esc(x.q)}</b></td><td class="r">${n0(x.n)}</td><td class="r">${n0(x.visitors)}</td><td>${ago(x.last)}</td></tr>`))}
+    <details class="nf-all"><summary>Every not found search (newest first)</summary>
+    ${table(['When', 'Search', 'Customer', 'Device', 'From', 'IP'], nf.recent.map((r) => `<tr><td>${when(r.t)}</td><td><b>${esc(r.q)}</b></td><td>${person(r.u)}</td><td>${esc(r.dev || '')}</td><td>${esc(r.from)}</td><td><small>${esc(r.ip || '')}</small></td></tr>`))}</details>
+    <h2>Who searched what <small class="muted">(newest first)</small></h2>
     ${table(['When', 'Search', 'Customer', 'After searching', 'Device', 'From'], s.recent.map((r) => `<tr><td>${when(r.t)}</td><td><b>${esc(r.q)}</b></td><td>${person(r.u)}</td><td>${then(r.then)}</td><td>${esc(r.d)}</td><td>${esc(r.src)}</td></tr>`))}
     <h2>Most searched</h2>
     ${table(['Search', '#Times', 'Customers', 'Last'], s.top.map((x) => `<tr><td><b>${esc(x.q)}</b></td><td class="r">${n0(x.n)}</td><td>${x.people.map((u) => esc(u.name || u.phone)).join(', ')}${x.guests ? `${x.people.length ? ' + ' : ''}<span class="muted">${x.guests} guest${x.guests > 1 ? 's' : ''}</span>` : ''}</td><td>${ago(x.last)}</td></tr>`))}`;

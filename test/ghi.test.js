@@ -83,6 +83,18 @@ test('overview, search, products and real-time from real events (incl. the shop�
   assert.ok(s.suggestions.find((x) => x.name === 'sunscreen'), 'suggests the sunscreen group from real searches');
   assert.ok(s.recommendations.length);
 
+  // 🚫 not found searches: on the Searches tab, kept in their own file, exportable as CSV
+  const sr = await get('/api/searches?range=today');
+  assert.equal(sr.notFound.total, 2); assert.deepEqual(sr.notFound.top.map((x) => x.q).sort(), ['sunscren', 'সানস্ক্রিন'].sort());
+  assert.equal(sr.notFound.recent[0].q, 'sunscren'); assert.equal(sr.notFound.recent[0].dev, 'desktop');
+  assert.ok(fs.readFileSync(path.join(dir, 'notfound-searches.ndjson'), 'utf8').includes('sunscren'), 'kept in its own file');
+  const csv = await fetch(`${base}/api/searches-notfound.csv?range=all`, { headers: { Cookie: cookie } });
+  assert.match(csv.headers.get('content-type'), /text\/csv/); assert.match(csv.headers.get('content-disposition'), /attachment; filename="not-found-searches-all-/);
+  const lines = (await csv.text()).replace(/^\ufeff/, '').trim().split('\n');
+  assert.equal(lines[0], 'date_time,search,customer,phone,device,source,ip,visitor_id'); assert.equal(lines.length, 3);
+  assert.match(lines[1], /,sunscren,Guest,,desktop,Direct,/, 'newest first');
+  assert.equal((await fetch(`${base}/api/searches-notfound.csv`)).status, 401, 'needs the password');
+
   // save a synonym group → searches are grouped
   const save = await fetch(`${base}/api/ghi/synonyms`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ synonyms: [{ name: 'Sunscreen', terms: ['sunblock', 'সানস্ক্রিন', 'sunscren'] }] }) });
   assert.equal(save.status, 200);
