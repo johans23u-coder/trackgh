@@ -30,6 +30,19 @@ port 4500, adds the nginx site for the subdomain and gets a free HTTPS certifica
 
 The repo is public, so the clone needs no password. Passwords and data live only in `.env` and `DATA_DIR` on the server, never in GitHub.
 
+## Garnish Hunt Intelligence (/int)
+
+`https://xyzxyz.track.garnishhunt.com/int` (same login). Phase 1: Overview (visitors, sessions, new / returning,
+active engagement time, pages per visit, engagement / retention / discovery / search-success rates, trends, peak hours,
+entry / exit pages, devices, browsers, OS, sources — with previous-period comparison and custom dates), Real-Time
+Visitors + activity feed, Audience, Search Intelligence (zero / low results, CTR, positions, reformulations, misspellings,
+Bangla / English / Banglish, trending, synonym & spelling groups), Product Engagement, Data Quality (+ event debugger),
+Tracking & Privacy settings. Later phases are listed in the menu and fill in as they are built.
+
+Data: website GHI tracker → `POST /g` → `DATA_DIR/ghi-YYYY-MM-DD.ndjson`; finished days are summarised to
+`ghi-summary-*.json`; synonyms in `ghi-synonyms.json`; data-quality counters in `ghi-quality.json`.
+Staff exclusion: open `https://garnishhunt.com/?ghi_internal=1` once per staff browser.
+
 ## IP bans (one time)
 
 Visitors → **Ban** writes `deny <ip>;` lines to `/etc/nginx/snippets/garnishhunt-bans.conf` and reloads nginx, so that IP
