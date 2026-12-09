@@ -72,3 +72,4 @@ tr.banned td{background:#fdf3f2}
 .adetail{margin:6px 0 4px;color:#3b3437;font-size:.92rem}
 a.mini{text-decoration:none;color:var(--ink);display:inline-block}
 .cart-meta{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:4px;font-size:.85rem;color:var(--muted)}.cart-meta b{color:inherit;font-weight:700}
+.nf-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 10px}.nf-bar .btn{width:auto;padding:6px 12px;font-size:.85rem;text-decoration:none;display:inline-block}.nf-bar .btn.ghost{background:transparent;color:var(--brand);border:1px solid var(--brand)}.nf-all{margin:10px 0 18px}.nf-all summary{cursor:pointer;font-weight:700;margin-bottom:8px}

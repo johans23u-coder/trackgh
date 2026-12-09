@@ -19,7 +19,7 @@ const TPL = new Set(['home', 'product', 'collection', 'search', 'cart', 'checkou
 const BOT = /bot|crawl|spider|slurp|facebookexternalhit|preview|headless|lighthouse|python-requests|curl|wget/i;
 const H = 3600000; const DAY = 86400000;
 
-function createGhi({ dataDir, tz = 360, legacyDay, sourceOf, channelOf, now = () => Date.now() }) {
+function createGhi({ dataDir, tz = 360, legacyDay, sourceOf, channelOf, now = () => Date.now(), onRow = null }) {
   const dayKey = (t) => new Date(t + tz * 60000).toISOString().slice(0, 10);
   const file = (k) => path.join(dataDir, `ghi-${k}.ndjson`);
   const sumFile = (k) => path.join(dataDir, `ghi-summary-${k}.json`);
@@ -82,6 +82,7 @@ function createGhi({ dataDir, tz = 360, legacyDay, sourceOf, channelOf, now = ()
         int: ev.int ? 1 : undefined, ip: ip || undefined, m: cleanMeta(ev.m),
       };
       lines.push(JSON.stringify(row)); n++;
+      if (onRow) { try { onRow(row); } catch { /* never block collecting */ } }
       pushDebug({ ok: true, n: row.n, t: row.t, tpl: row.tpl, path: row.path, v: row.v.slice(0, 8), m: row.m, int: row.int });
     }
     if (lines.length) { try { fs.appendFileSync(file(k), `${lines.join('\n')}\n`); } catch { /* disk */ } }
