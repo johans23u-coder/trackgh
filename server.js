@@ -394,11 +394,32 @@ function visitors(range, q) {
     rows: list.slice(0, 500), bans,
   };
 }
+// where each visitor came from: their last ad / Facebook / Google / other visit in the last 14 days (else direct) — for carts saved without a source
+let vsrcCache = { at: 0, map: new Map() };
+function visitorSources() {
+  if (now() - vsrcCache.at < 60000) return vsrcCache.map;
+  const map = new Map();
+  for (let i = 13; i >= 0; i--) {
+    for (const r of readDay(dayKey(now() - i * 86400000))) {
+      if (!r.v) continue;
+      const ext = r.src && (r.src.utm_source || r.src.utm_campaign || r.src.fbclid || r.src.gclid || r.src.ref) || r.r;
+      if (ext) map.set(r.v, { src: r.src, r: r.r });
+      else if (!map.has(r.v)) map.set(r.v, { src: r.src || {} }); // seen, but only direct so far
+    }
+  }
+  vsrcCache = { at: now(), map };
+  return map;
+}
 function cartList() {
   const t = now();
+  const vs = visitorSources();
   return Object.values(carts).filter((c) => c.items?.length).map((c) => ({
     ...c, status: c.purchasedAt && c.purchasedAt >= c.updated ? 'ordered' : t - c.updated > 60 * 60000 ? 'abandoned' : 'active',
-    source: c.src ? channelOf({ src: c.src }) : null, sourceName: c.src ? sourceOf({ src: c.src }) : '',
+    ...(() => { // saved source, else from the visit log, else unknown
+      const ext = c.src && (c.src.utm_source || c.src.utm_campaign || c.src.fbclid || c.src.gclid || c.src.ref);
+      const from = ext ? { src: c.src } : vs.get(c.v) || (c.src ? { src: c.src } : null);
+      return { source: from ? channelOf(from) : null, sourceName: from ? sourceOf(from) : '' };
+    })(),
   })).sort((a, b) => b.updated - a.updated);
 }
 function events(q) {

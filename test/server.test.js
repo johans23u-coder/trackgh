@@ -93,6 +93,9 @@ test('events flow into overview, funnel, products, sources, searches, carts, liv
   assert.equal(c.length, 2);
   assert.equal(c.find((x) => x.u.name === 'Rina').status, 'ordered');
   assert.equal(c.find((x) => x.u.name === 'Tania').status, 'active'); assert.equal(c.find((x) => x.u.name === 'Tania').value, 1798);
+  // carts saved without a source get it from the visit log (Rina came from the Winter Sale ad); no visits = unknown
+  assert.equal(c.find((x) => x.u.name === 'Rina').source.label, 'Facebook / Instagram ad');
+  assert.equal(c.find((x) => x.u.name === 'Tania').source, null);
 
   // guest cart (not signed in): shown with IP, device and source; the first source stays
   await send({ e: 'CartSnapshot', v: 'g1', s: 'gs1', src: { utm_source: 'facebook', utm_medium: 'paid', utm_campaign: 'Winter Sale', landing: '/' }, items: [{ id: '294', name: 'Rose Toner', qty: 1, price: 899 }] });
