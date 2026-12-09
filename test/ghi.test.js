@@ -106,3 +106,55 @@ test('previous-period comparison and custom dates', async () => {
   const o = await get('/api/ghi/overview?from=2026-01-01&to=2026-01-07');
   assert.equal(o.range.prevFrom, '2025-12-25'); assert.equal(o.range.prevTo, '2025-12-31'); assert.equal(o.empty, true); assert.equal(o.cur.visitors, 0);
 });
+
+test('Phase 2: clicks, rage/dead clicks, scroll, sections, speed, layout and forms feed the experience reports', async () => {
+  const V = 'p2v'; const S = 'p2s'; const P = '/products/rice-toner';
+  const pe = (name, m, extra = {}) => ev(name, V, S, { tpl: 'product', path: P, m, ...extra });
+  await g([
+    ev('session_start', V, S, { m: { new_visitor: true, visit_n: 1, landing: '/' } }),
+    ev('page_view', V, S, { m: { nav: 'navigate' } }),
+    ev('page_engagement', V, S, { m: { path: '/', active_s: 5, scroll: 40, sections: ['Best sellers'], sections_all: ['Best sellers', 'New arrivals'], clicks: 1 } }),
+    pe('page_view', { product: 'rice-toner', nav: 'spa' }),
+    pe('click', { path: P, comp: 'Add to cart', region: 'main', x: 0.5, y: 0.3, fold: 1, dead: 0, small: 0 }),
+    pe('click', { path: P, comp: 'image', region: 'main', x: 0.4, y: 0.1, fold: 1, dead: 1, small: 0 }),
+    pe('click', { path: P, comp: 'span', region: 'main', x: 0.2, y: 0.6, fold: 0, dead: 1, small: 0 }),
+    pe('click', { path: P, comp: 'span', region: 'main', x: 0.2, y: 0.6, fold: 0, dead: 1, small: 0 }),
+    pe('click', { path: P, comp: '+', region: 'main', x: 0.9, y: 0.35, fold: 1, dead: 0, small: 1 }),
+    pe('rage_click', { path: P, comp: 'span', region: 'main' }),
+    pe('form_invalid', { path: P, field: 'input:tel:phone', why: 'pattern' }),
+    pe('layout_issue', { kind: 'wider_than_screen', by: 24, el: 'div.promo', path: P }),
+    pe('perf', { path: P, tpl: 'product', lcp: 5200, cls: 0.31, inp: 260, fcp: 2100, ttfb: 900, load: 6000, slow: [{ u: '/_next/image/big.jpg', ms: 3100, k: 'img' }, 'junk'] }),
+    pe('page_engagement', { path: P, active_s: 150, scroll: 80, sections: ['Description'], sections_all: ['Description', 'How to use', 'Reviews'], clicks: 5 }),
+    ev('page_view', V, S, { tpl: 'collection', path: '/collections/all', m: { nav: 'back_forward', category: 'all', filters: { sort: 'price-asc', min: '500', max: '1500', page: null } } }),
+    ev('list_results', V, S, { tpl: 'collection', path: '/collections/all', m: { category: 'all', filters: { sort: 'price-asc', min: '500', max: '1500' }, results: 0 } }),
+    ev('page_view', V, S, { tpl: 'product', path: P, m: { product: 'rice-toner', nav: 'back_forward' } }),
+    ev('page_view', V, S, { tpl: 'product', path: P, m: { product: 'rice-toner', nav: 'reload' } }),
+  ]);
+  await sleep(100);
+  const j = await get('/api/ghi/journeys?range=today');
+  assert.ok(j.topPaths.length && j.latest.some((x) => x.s === S.slice(0, 8)));
+  assert.equal(j.loops.sessions, 1); // product page opened 3 times
+  const one = await get(`/api/ghi/journeys?range=today&s=${S}`);
+  assert.ok(one.timeline.some((e) => e.k === 'rage') && one.timeline.some((e) => e.k === 'form'));
+  const cf = await get('/api/ghi/confusion?range=today');
+  assert.ok(cf.score > 0); assert.ok(cf.signals.find((x) => x.key === 'rage').sessions >= 1); assert.equal(cf.pages[0].path, P);
+  const fr = await get('/api/ghi/friction?range=today');
+  const pg = fr.pages.find((x) => x.path === P);
+  assert.ok(pg.friction > 15 && pg.rage === 1 && pg.form === 1 && pg.layout === 1 && pg.lcpP75 === 5200);
+  const hm = await get(`/api/ghi/heatmaps?range=today&path=${encodeURIComponent(P)}`);
+  assert.equal(hm.totals.clicks, 5); assert.equal(hm.totals.dead, 3); assert.equal(hm.dots.length, 5);
+  assert.ok(hm.sections.find((x) => x.name === 'Description').seenRate === 100 && hm.sections.find((x) => x.name === 'Reviews').seenRate === 0);
+  const nv = await get('/api/ghi/navigation?range=today');
+  assert.ok(nv.findability != null && nv.avgPagesToProduct >= 1 && nv.regions.length > 0);
+  const fl = await get('/api/ghi/filters?range=today');
+  assert.equal(fl.zeroCount, 1); assert.ok(fl.sorts.find((x) => x.name === 'price-asc')); assert.ok(fl.priceBands[0].name.includes('500'));
+  const ft = await get('/api/ghi/features?range=today');
+  assert.ok(ft.features.find((x) => x.feature === 'Add to cart') && ft.features.find((x) => x.feature === 'Quantity') && ft.features.find((x) => x.feature === 'Product image / zoom'));
+  const mb = await get('/api/ghi/mobile?range=today');
+  assert.ok(mb.smallTargets.length === 1 && mb.layoutIssues[0].path === P);
+  const pf = await get('/api/ghi/performance?range=today');
+  assert.equal(pf.overall.lcp, 5200); assert.equal(pf.overall.lcpRating, 'poor'); assert.equal(pf.slowFiles[0].file, '/_next/image/big.jpg');
+  // the realtime feed shows problems but not every click
+  const rt = await get('/api/ghi/realtime');
+  assert.ok(rt.feed.some((f) => f.what === 'Rage clicks') && !rt.feed.some((f) => f.what === 'click'));
+});

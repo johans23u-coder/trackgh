@@ -49,3 +49,7 @@ tr.err td{background:#fff4f3}
   .grid2,.grid3{grid-template-columns:1fr}.ghi main{padding:12px}
   .brand b{display:none}.planned ul{columns:1}
 }
+tr.click{cursor:pointer}tr.click:hover td{background:#fbf3f6}
+.syn-row label{display:flex;gap:6px;align-items:center}.syn-row select{max-width:340px}
+.layout>main,.grid2>*,.grid3>*{min-width:0}.layout{grid-template-columns:250px minmax(0,1fr)}
+@media (max-width:900px){.layout{grid-template-columns:minmax(0,1fr)}}

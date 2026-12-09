@@ -39,6 +39,14 @@ Visitors + activity feed, Audience, Search Intelligence (zero / low results, CTR
 Bangla / English / Banglish, trending, synonym & spelling groups), Product Engagement, Data Quality (+ event debugger),
 Tracking & Privacy settings. Later phases are listed in the menu and fill in as they are built.
 
+Phase 2 (website experience, `ghi-experience.js`): Visitor Journey Explorer (paths, next steps, loops, buying vs
+non-buying visits, one-visit timeline), Customer Confusion Detector (signals + Customer Confusion Score), Website
+Friction (score per page), Heatmaps (click/tap dots, dead & rage clicks, scroll reach, sections seen), Navigation
+(regions, menu/footer, time & pages to first product, Product Findability Score), Filter Intelligence, Feature
+Adoption, Mobile Experience (device comparison, small tap targets, pages wider than the screen) and Website
+Performance (Core Web Vitals p75 by page / device / network, slower-than-last-week pages, slow files, grouped errors).
+Saved day summaries carry a version; older ones are rebuilt automatically from the raw events.
+
 Data: website GHI tracker → `POST /g` → `DATA_DIR/ghi-YYYY-MM-DD.ndjson`; finished days are summarised to
 `ghi-summary-*.json`; synonyms in `ghi-synonyms.json`; data-quality counters in `ghi-quality.json`.
 Staff exclusion: open `https://garnishhunt.com/?ghi_internal=1` once per staff browser.
