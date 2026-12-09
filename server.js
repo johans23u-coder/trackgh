@@ -15,6 +15,7 @@ const net = require('node:net');
 const { execFile } = require('node:child_process');
 const { createOrders } = require('./orders.js');
 const { createAlerts } = require('./alerts.js');
+const { createGhi } = require('./ghi.js');
 
 // ---------- settings ----------
 function loadEnv(file) {
@@ -53,6 +54,7 @@ const CARTS = path.join(CFG.dataDir, 'carts.json');
 const BANS = path.join(CFG.dataDir, 'bans.json');
 const guestOrders = createOrders({ dataDir: CFG.dataDir, backend: CFG.backend });
 const alerts = createAlerts({ dataDir: CFG.dataDir });
+let ghi = null; // Garnish Hunt Intelligence (created below, once the report helpers exist)
 const clip = (v, n = 200) => (v == null ? undefined : String(v).slice(0, n));
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : undefined);
 function send(res, status, body, headers = {}) {
@@ -401,6 +403,8 @@ function events(q) {
   return { day, total: rows.length, rows: rows.slice(-300).reverse() };
 }
 
+ghi = createGhi({ dataDir: CFG.dataDir, tz: CFG.tz, legacyDay: (k) => readDay(k), sourceOf, channelOf });
+
 // ---------- server ----------
 const PUB = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
@@ -449,6 +453,21 @@ const server = http.createServer(async (req, res) => {
       try { alerts.onGuestOrder(r.order, guestOrders.all()); } catch { /* ignore */ }
       return send(res, 200, { id: r.order.no, total: r.order.total }, cors);
     }
+    // Garnish Hunt Intelligence events (website GHI tracker)
+    if (p === '/g') {
+      const origin = req.headers.origin || '';
+      const okOrigin = CFG.origins.includes(origin);
+      const cors = okOrigin ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin' } : {};
+      if (req.method === 'OPTIONS') return send(res, 204, '', cors);
+      if (req.method !== 'POST') return send(res, 405, 'POST only', cors);
+      if (!okOrigin) { alerts.onUnknownOrigin(origin, clientIp(req), 'Intelligence events'); return send(res, 403, 'origin not allowed'); }
+      const ip = clientIp(req);
+      const limited = !allow(`g:${ip}`, 120);
+      let data; try { data = JSON.parse(await readBody(req, 64 * 1024)); } catch { return send(res, 400, 'bad json', cors); }
+      ghi.collect(data, { ip, ua: String(req.headers['user-agent'] || ''), limited });
+      return send(res, limited ? 429 : 204, '', cors);
+    }
+    if (p === '/int' || p === '/int/') return serveFile(res, authed(req) ? 'int.html' : 'login.html');
     if (p === '/health') return send(res, 200, { ok: true });
 
     // login
@@ -476,6 +495,20 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/signups') return send(res, 200, signups(range));
       if (p === '/api/carts') return send(res, 200, cartList());
       if (p === '/api/events') return send(res, 200, events(url.searchParams));
+      if (p.startsWith('/api/ghi/')) {
+        const q = url.searchParams;
+        if (p === '/api/ghi/overview') return send(res, 200, ghi.overview(q));
+        if (p === '/api/ghi/realtime') return send(res, 200, ghi.realtime());
+        if (p === '/api/ghi/search') return send(res, 200, ghi.searches(q));
+        if (p === '/api/ghi/products') return send(res, 200, ghi.products(q));
+        if (p === '/api/ghi/quality') return send(res, 200, ghi.quality(q));
+        if (p === '/api/ghi/synonyms' && req.method === 'POST') {
+          if (req.headers['x-gh'] !== '1') return send(res, 403, { error: 'bad request' });
+          let b; try { b = JSON.parse(await readBody(req, 64 * 1024)); } catch { return send(res, 400, { error: 'bad json' }); }
+          const r = ghi.saveSynonyms(b.synonyms); return r.error ? send(res, 400, r) : send(res, 200, r);
+        }
+        return send(res, 404, { error: 'not found' });
+      }
       if (p === '/api/alerts' && req.method === 'GET') return send(res, 200, { alerts: alerts.list(url.searchParams.get('status') || 'new').map((a) => ({ ...a, banned: ipBanned(a.ip) })), counts: alerts.counts() });
       const am = p.match(/^\/api\/alerts\/([\w-]+)$/);
       if (am && req.method === 'POST') {

@@ -1,0 +1,51 @@
+/* Garnish Hunt Intelligence — layout on top of style.css */
+.ghi .top{gap:10px}
+.menu-btn{display:none;background:none;border:0;color:#fff;font-size:1.3rem;cursor:pointer;padding:2px 6px}
+.dates{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.dates input{background:#2c272a;color:#fff;border:1px solid #444;border-radius:8px;padding:6px;font:inherit;font-size:.85rem}
+.layout{display:grid;grid-template-columns:250px 1fr;min-height:calc(100vh - 52px)}
+.side{background:#fff;border-right:1px solid var(--line);padding:10px 0;position:sticky;top:52px;height:calc(100vh - 52px);overflow-y:auto}
+.side details{border-bottom:1px solid var(--line)}
+.side summary{list-style:none;cursor:pointer;padding:10px 16px;font-size:.72rem;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);display:flex;justify-content:space-between}
+.side summary::-webkit-details-marker{display:none}
+.side summary::after{content:'▾';transition:transform .2s}.side details:not([open]) summary::after{transform:rotate(-90deg)}
+.side a{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:7px 16px 7px 22px;color:var(--ink);text-decoration:none;font-size:.9rem;border-left:3px solid transparent}
+.side a:hover{background:#fbf7f8}.side a.on{border-left-color:var(--brand);background:var(--brand-soft);color:var(--brand);font-weight:700}
+.side a.soon{color:#a9a1a5}.side a .ph{font-size:.62rem;font-weight:800;background:#f1ecee;color:#8d8589;border-radius:999px;padding:1px 6px}
+.ghi main{max-width:1250px;width:100%;margin:0;padding:18px 22px}
+.ghi h1{font-size:1.35rem;margin:2px 0 4px}.ghi .q{color:var(--muted);margin:0 0 14px;font-size:.92rem}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;position:relative}
+.kpi small{display:flex;gap:4px;align-items:center;color:var(--muted);font-weight:700;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em}
+.kpi b{display:block;font-size:1.5rem;margin-top:3px}
+.kpi .chg{font-size:.78rem;font-weight:700}.chg.up{color:var(--ok)}.chg.down{color:var(--bad)}.chg.flat{color:var(--muted)}
+.tip{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;background:#efe9eb;color:#8d8589;font-size:.62rem;font-weight:800;cursor:help;position:relative}
+.tip:hover::after,.tip:focus::after{content:attr(data-tip);position:absolute;left:50%;top:120%;transform:translateX(-50%);width:230px;background:#1d1a1c;color:#fff;font-weight:500;text-transform:none;letter-spacing:0;font-size:.75rem;line-height:1.35;padding:8px 10px;border-radius:8px;z-index:20}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px;min-width:0}
+.panel h3{margin:0 0 10px;font-size:.95rem}
+.bars{display:flex;flex-direction:column;gap:6px}
+.brow{display:grid;grid-template-columns:minmax(90px,38%) 1fr 62px;gap:8px;align-items:center;font-size:.85rem}
+.brow .bt{height:10px;background:#f3eef0;border-radius:6px;overflow:hidden}.brow .bt i{display:block;height:100%;background:linear-gradient(90deg,#f06292,#c2185b);border-radius:6px}
+.brow span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.line svg{width:100%;height:180px;display:block}
+.notice{background:#fff8e6;border:1px solid #f5dfa6;border-radius:12px;padding:10px 12px;font-size:.88rem;margin:10px 0}
+.notice.info{background:#eef5ff;border-color:#cfe0fb}
+.recs li{margin-bottom:6px}
+.fresh{font-size:.78rem;color:var(--muted);margin:-6px 0 12px}
+.dot-ok{color:var(--ok)}.dot-bad{color:var(--bad)}.dot-warn{color:var(--warn)}
+.syn-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px 0;border-top:1px dashed var(--line)}
+.syn-row input{padding:6px 8px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:.88rem}
+.syn-row .terms{flex:1;min-width:220px}
+.tag{display:inline-block;background:#f6f0f2;border-radius:999px;padding:1px 8px;margin:1px;font-size:.78rem}
+.planned{background:var(--card);border:1px dashed #dccfd4;border-radius:var(--r);padding:20px}
+.planned ul{columns:2;font-size:.9rem;color:#4a4246}
+.feed td{font-size:.85rem}
+tr.err td{background:#fff4f3}
+@media (max-width:900px){
+  .layout{grid-template-columns:1fr}.menu-btn{display:block}
+  .side{position:fixed;left:0;top:52px;width:270px;z-index:30;transform:translateX(-105%);transition:transform .2s;box-shadow:0 10px 40px rgba(0,0,0,.2)}
+  .side.open{transform:none}
+  .grid2,.grid3{grid-template-columns:1fr}.ghi main{padding:12px}
+  .brand b{display:none}.planned ul{columns:1}
+}
