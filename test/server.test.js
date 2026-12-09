@@ -149,7 +149,7 @@ test('Guest orders: checked against the shop prices, stored, shown and updated i
   const good = { fullName: 'Nusrat Jahan', phone: '+8801712345678', district: 'Dhaka', thanaUpazila: 'Mirpur', areaRoadVillage: 'Road 5, House 10', landmark: '', shippingArea: 'dhaka_city', paymentMethod: 'cod',
     items: [{ productId: 36, quantity: 2, price: 1, name: 'cheap!' }, { productId: 294, quantity: 1, price: 1 }], v: 'gv1', s: 'gs1' };
   assert.equal((await fetch(`${base}/order`, { method: 'POST', headers: { Origin: 'https://evil.com' }, body: JSON.stringify(good) })).status, 403);
-  let r = await order({ ...good, phone: '12345' }); assert.equal(r.status, 400); assert.match((await r.json()).error, /phone/);
+  let r = await order({ ...good, phone: '' }); assert.equal(r.status, 400); assert.match((await r.json()).error, /phone/);
   r = await order({ ...good, areaRoadVillage: '' }); assert.equal(r.status, 400);
   r = await order({ ...good, paymentMethod: 'bkash' }); assert.equal(r.status, 400, 'bKash needs sender + TrxID');
   r = await order({ ...good, items: [{ productId: 999, quantity: 1 }] }); assert.equal(r.status, 409, 'unknown product');
@@ -179,6 +179,11 @@ test('Guest orders: checked against the shop prices, stored, shown and updated i
   // a banned IP cannot order
   await fetch(`${base}/api/bans`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ ip: '192.0.2.50' }) });
   assert.equal((await order(good, '192.0.2.50')).status, 403);
+  // any phone number is taken: Bangla digits, spaces, longer numbers (a Bangladeshi mobile is tidied)
+  for (const [typed, saved] of [['০১৭১২-৩৪৫৬৭৮', '01712345678'], ['880 1712 345678', '01712345678'], ['017123456789', '017123456789'], ['+44 7700 900123', '+44 7700 900123'], ['১২৩৪৫', '12345']]) {
+    const rr = await order({ ...good, phone: typed, v: `gp${typed}` }, `198.51.100.${10 + typed.length}`); assert.equal(rr.status, 200, typed);
+    assert.equal(backendCalls.at(-1).phone, saved, typed);
+  }
 });
 
 test('Alerts: reused TrxID, spam from one IP, copy/phishing site, password guessing, hacking search; seen/dismiss', async () => {
