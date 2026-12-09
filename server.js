@@ -442,6 +442,16 @@ if (!fs.existsSync(NOTFOUND)) { // first start: bring in the ones already in the
   }
   try { fs.writeFileSync(NOTFOUND, old.length ? `${old.join('\n')}\n` : ''); } catch { /* disk */ }
 }
+// who a visitor is, where we know: a signed-in customer seen with the same visitor id (carts + last 7 days), worked out at most once a minute
+let namesCache = { at: 0, map: {} };
+function visitorNames() {
+  if (now() - namesCache.at < 60000) return namesCache.map;
+  const map = {};
+  for (const r of rowsFor('7d')) if (r.v && r.u && (r.u.name || r.u.phone)) map[r.v] = r.u;
+  for (const c of Object.values(carts)) if (c.v && c.u) map[c.v] = c.u;
+  namesCache = { at: now(), map };
+  return map;
+}
 function notFoundRows(range) {
   let rows = [];
   try { rows = fs.readFileSync(NOTFOUND, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); } catch { /* none yet */ }
@@ -449,10 +459,7 @@ function notFoundRows(range) {
     const r = ghi.range(new URLSearchParams({ range }));
     rows = rows.filter((x) => { const k = dayKey(x.t); return k >= r.from && k <= r.to; });
   }
-  // who it was, where we know: a signed-in customer seen with the same visitor id
-  const who = {};
-  for (const c of Object.values(carts)) if (c.v && c.u) who[c.v] = c.u;
-  for (const r of rowsFor('90d')) if (r.v && r.u && (r.u.name || r.u.phone)) who[r.v] = r.u;
+  const who = visitorNames();
   return rows.map((x) => ({ ...x, u: who[x.v] ? { name: who[x.v].name || null, phone: who[x.v].phone || null } : null, from: channelOf({ src: x.src || {} }).label }));
 }
 function notFound(range) {
