@@ -207,7 +207,10 @@ function collect(ev, req) {
     const prev = carts[key] || guest || {};
     // guests too: keyed by visitor id; keep the IP, device and where the visitor came from (first known source stays)
     const src = prev.src && (prev.src.utm_source || prev.src.ref || prev.src.fbclid || prev.src.gclid) ? prev.src : row.src || prev.src;
-    if (items.length) carts[key] = { key, u: row.u, v: row.v, items, value: items.reduce((s, i) => s + i.price * i.qty, 0), updated: row.t, purchasedAt: prev.purchasedAt, ip: row.ip || prev.ip, d: row.d || prev.d, src };
+    // guest who allowed cookies: name / phone the website remembered on this phone (from their last guest checkout)
+    const gIn = !row.u && ev.g && typeof ev.g === 'object' ? { name: clip(ev.g.name, 80), phone: clip(String(ev.g.phone || '').replace(/[^\d+]/g, ''), 20) } : null;
+    const g = gIn && (gIn.name || gIn.phone) ? gIn : row.u ? undefined : prev.g;
+    if (items.length) carts[key] = { key, u: row.u, v: row.v, items, value: items.reduce((s, i) => s + i.price * i.qty, 0), updated: row.t, purchasedAt: prev.purchasedAt, ip: row.ip || prev.ip, d: row.d || prev.d, src, g };
     else if (carts[key] && !(carts[key].purchasedAt && row.t - carts[key].purchasedAt < 10 * 60000)) carts[key] = { ...carts[key], items: [], value: 0, updated: row.t }; // emptied (kept for 10 min after an order, so it shows as Ordered)
     cartsDirty = true;
     return; // cart snapshots are state, not events
