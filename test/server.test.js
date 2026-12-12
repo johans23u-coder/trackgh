@@ -104,6 +104,12 @@ test('events flow into overview, funnel, products, sources, searches, carts, liv
   const g = (await (await get('/api/carts')).json()).find((x) => x.v === 'g1');
   assert.equal(g.u, undefined); assert.equal(g.value, 1798); assert.equal(g.ip, '127.0.0.1'); assert.equal(g.d, 'mobile');
   assert.equal(g.source.label, 'Facebook / Instagram ad'); assert.equal(g.source.detail, 'Winter Sale');
+  // guest allowed cookies: name / phone remembered on the phone show with the cart (kept when a later snapshot has none)
+  await send({ e: 'CartSnapshot', v: 'g2', s: 'gx1', g: { name: 'Shila', phone: '017 1234-5678' }, items: [{ id: '294', name: 'Rose Toner', qty: 1, price: 899 }] });
+  await send({ e: 'CartSnapshot', v: 'g2', s: 'gx2', items: [{ id: '294', name: 'Rose Toner', qty: 2, price: 899 }] });
+  await sleep(100);
+  const g2 = (await (await get('/api/carts')).json()).find((x) => x.v === 'g2');
+  assert.deepEqual(g2.g, { name: 'Shila', phone: '01712345678' }); assert.equal(g2.ip, '127.0.0.1');
   // the guest signs in: the guest cart becomes hers (same source and IP), not left behind as a guest cart
   await send({ e: 'CartSnapshot', v: 'g1', s: 'gs3', u: { id: '99', name: 'Mim', phone: '01911000000' }, items: [{ id: '294', name: 'Rose Toner', qty: 2, price: 899 }] });
   await sleep(100);
