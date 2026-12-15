@@ -252,30 +252,30 @@ test('Sign-ups: from an ad, from Facebook without UTM, direct — with the custo
   assert.equal(d.bySource.find((x) => x.source === 'Direct').n, 1);
 });
 
-test('Incomplete orders: checkout boxes typed but not ordered show up; placing the order marks them ordered', async () => {
+test('Incomplete orders: "Place order" pressed with an empty box → shown under Guest orders → Incomplete; ordering later marks them ordered', async () => {
   const draft = (body, ip = '198.51.100.40', origin = ORIGIN) => fetch(`${base}/draft`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'text/plain', 'X-Forwarded-For': ip }, body: JSON.stringify(body) });
   const items = [{ productId: 36, name: 'VITAMIN C SERUM', quantity: 1, price: 1700, image: 'https://cdn.x/a.jpg' }];
-  assert.equal((await draft({ d: 'draft-aaaa1111', phone: '017' }, undefined, 'https://evil.com')).status, 403);
-  assert.equal((await draft({ d: 'bad id!', phone: '017' })).status, 400);
-  assert.equal((await draft({ d: 'draft-empty000', items })).status, 204, 'nothing typed → not stored');
-  // a guest types name + phone, leaves the address empty and goes away
-  assert.equal((await draft({ d: 'draft-aaaa1111', fullName: 'Rima', phone: '+8801911111111', paymentMethod: 'bkash', shippingArea: 'outside_dhaka', items, total: 1850, v: 'vx' })).status, 204);
-  // a signed-in customer fills everything but the Transaction ID
-  assert.equal((await draft({ d: 'draft-bbbb2222', fullName: 'Karim', phone: '01822222222', address: 'Road 1, Mirpur, Dhaka', paymentMethod: 'nagad', senderNumber: '01822222222', items, u: { id: '7', name: 'Karim', phone: '01822222222' } })).status, 204);
-  // a guest who then places the order
-  await draft({ d: 'draft-cccc3333', fullName: 'Nila', phone: '01733333333', items });
+  assert.equal((await draft({ d: 'draft-aaaa1111', tried: true, phone: '017' }, undefined, 'https://evil.com')).status, 403);
+  assert.equal((await draft({ d: 'bad id!', tried: true })).status, 400);
+  await draft({ d: 'draft-typing00', fullName: 'Only typing', items }); // not pressed → not stored
+  // guest pressed Place order: bKash, no address, no TrxID, no screenshot
+  assert.equal((await draft({ d: 'draft-aaaa1111', tried: true, fullName: 'Rima', phone: '+8801911111111', paymentMethod: 'bkash', senderNumber: '01911111111', shippingArea: 'outside_dhaka', items, total: 1850, v: 'vx' })).status, 204);
+  await draft({ d: 'draft-aaaa1111', tried: true, fullName: 'Rima', phone: '+8801911111111', paymentMethod: 'bkash', senderNumber: '01911111111', shippingArea: 'outside_dhaka', items, total: 1850 });
+  // signed-in customer: everything but the TrxID, then fixes it and orders
+  await draft({ d: 'draft-bbbb2222', tried: true, fullName: 'Karim', phone: '01822222222', address: 'Road 1, Mirpur, Dhaka', paymentMethod: 'nagad', senderNumber: '01822222222', screenshot: true, confirmSent: true, items, u: { id: '7', name: 'Karim', phone: '01822222222' } });
+  await draft({ d: 'draft-bbbb2222', done: true, orderId: '5512' });
+  await draft({ d: 'draft-bbbb2222', tried: true, fullName: 'late update' }); // ignored after ordering
+  // guest: empty phone, then places the order
+  await draft({ d: 'draft-cccc3333', tried: true, fullName: 'Nila', items });
   const r = await fetch(`${base}/order`, { method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'text/plain', 'X-Forwarded-For': '198.51.100.41' }, body: JSON.stringify({ d: 'draft-cccc3333', fullName: 'Nila', phone: '01733333333', district: 'Dhaka', thanaUpazila: 'Mirpur', areaRoadVillage: 'Road 2', shippingArea: 'dhaka_city', paymentMethod: 'cod', items: [{ productId: 36, quantity: 1 }] }) });
   const no = (await r.json()).id;
-  // signed-in order placed → "done"
-  await draft({ d: 'draft-bbbb2222', done: true, orderId: '5512' });
-  await draft({ d: 'draft-bbbb2222', fullName: 'late update' }); // ignored after ordering
 
   assert.equal((await fetch(`${base}/api/incomplete`)).status, 401, 'needs login');
   let d = await (await get('/api/incomplete?status=new')).json();
-  assert.equal(d.drafts.length, 1); assert.equal(d.counts.ordered, 2); assert.equal(d.counts.waiting, 0, 'still filling for 15 min');
+  assert.equal(d.drafts.length, 1); assert.equal(d.counts.ordered, 2);
   const x = d.drafts[0];
-  assert.equal(x.f.name, 'Rima'); assert.equal(x.f.phone, '01911111111'); assert.equal(x.ip, '198.51.100.40'); assert.equal(x.filling, true);
-  assert.deepEqual(x.missing, ['Address', 'Sender number', 'Transaction ID']);
+  assert.equal(x.f.name, 'Rima'); assert.equal(x.f.phone, '01911111111'); assert.equal(x.ip, '198.51.100.40'); assert.equal(x.tries, 2);
+  assert.deepEqual(x.missing, ['Address', 'Transaction ID', 'Screenshot', '"I have sent" tick']);
   assert.equal(x.items[0].name, 'VITAMIN C SERUM'); assert.equal(x.total, 1850);
   d = await (await get('/api/incomplete?status=ordered')).json();
   assert.equal(d.drafts.find((y) => y.id === 'draft-cccc3333').order, no);

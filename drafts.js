@@ -1,12 +1,12 @@
-// Incomplete orders: what a customer typed on the checkout page but never placed (a box left empty, or they left the page).
-// The website sends the checkout boxes a moment after each change; when the order is placed, the draft is marked "ordered".
+// Incomplete orders: the customer pressed "Place order" but a box was empty (name, phone, address, payment number,
+// TrxID, screenshot…), so the order did not go through. The website sends what was filled in; if they fix it and the
+// order goes through, it is marked "ordered". Shown under Guest orders → Incomplete.
 // Prices here are what the customer's browser showed — only an estimate (a placed order is re-checked with the backend).
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
 
 const STATUSES = ['new', 'called', 'closed', 'ordered'];
-const FILLING_MS = 15 * 60000; // still typing: not counted as "incomplete" until 15 minutes after the last change
 const KEEP_MS = 45 * 86400000;
 const MAX = 3000;
 const SHIP = { dhaka_city: 'Dhaka City', dhaka_suburban: 'Dhaka sub-urban', outside_dhaka: 'Outside Dhaka' };
@@ -42,13 +42,13 @@ function createDrafts({ dataDir, now = () => Date.now() }) {
       return { ok: true };
     }
     if (x && x.status === 'ordered') return { ok: true };
+    if (!b.tried) return { ok: true, skipped: true }; // only when "Place order" was pressed
     const f = {
       name: s(b.fullName, 80), phone: tidyPhone(b.phone), address: s(b.address, 300), landmark: s(b.landmark, 160),
       district: s(b.district, 60), thana: s(b.thanaUpazila, 80), area: s(b.areaRoadVillage, 200),
       shipping: SHIP[b.shippingArea] ? b.shippingArea : '', payment: PAY[b.paymentMethod] ? b.paymentMethod : '',
       sender: tidyPhone(b.senderNumber), txid: s(b.transactionId, 40), coupon: s(b.couponCode, 40),
     };
-    if (!f.name && !f.phone && !f.address && !f.sender && !f.txid) return { ok: true, skipped: true }; // nothing typed yet
     const items = (Array.isArray(b.items) ? b.items.slice(0, 30) : []).map((i) => ({
       productId: Number(i.productId) || null, name: s(i.name, 160), quantity: Math.min(99, Math.max(1, Math.floor(Number(i.quantity) || 1))),
       price: Math.max(0, Number(i.price) || 0), shade: s(i.shade, 60) || undefined, size: s(i.size, 60) || undefined,
@@ -56,8 +56,10 @@ function createDrafts({ dataDir, now = () => Date.now() }) {
     }));
     const u = b.u && typeof b.u === 'object' ? { id: s(b.u.id, 40), name: s(b.u.name, 80), phone: tidyPhone(b.u.phone) } : null;
     const t = now();
-    if (!x) { x = { id: b.d, at: t, status: 'new', note: '' }; drafts.push(x); }
-    Object.assign(x, { updated: t, f, items, total: Math.max(0, Number(b.total) || 0), u: u && (u.id || u.name || u.phone) ? u : null, v: s(b.v || meta.v, 64), ip: meta.ip });
+    if (!x) { x = { id: b.d, at: t, status: 'new', note: '', tries: 0 }; drafts.push(x); }
+    if (x.status === 'closed') x.status = 'new'; // tried again
+    x.tries = (x.tries || 0) + 1;
+    Object.assign(x, { updated: t, f, items, screenshot: Boolean(b.screenshot), confirmed: Boolean(b.confirmSent), error: s(b.error, 200), total: Math.max(0, Number(b.total) || 0), u: u && (u.id || u.name || u.phone) ? u : null, v: s(b.v || meta.v, 64), ip: meta.ip });
     prune(); save();
     return { ok: true };
   }
@@ -74,10 +76,13 @@ function createDrafts({ dataDir, now = () => Date.now() }) {
     if (!x.f.name) m.push('Name');
     if (!x.f.phone) m.push('Phone');
     if (!x.f.address && !(x.f.district && x.f.area)) m.push('Address');
-    if (x.f.payment && x.f.payment !== 'cod') { if (!x.f.sender) m.push('Sender number'); if (!x.f.txid) m.push('Transaction ID'); }
+    if (x.f.payment && x.f.payment !== 'cod') {
+      if (!x.f.sender) m.push('Payment number'); if (!x.f.txid) m.push('Transaction ID');
+      if (!x.screenshot) m.push('Screenshot'); if (!x.confirmed) m.push('"I have sent" tick');
+    }
     return m;
   }
-  const view = (x) => ({ ...x, filling: x.status === 'new' && now() - x.updated < FILLING_MS, missing: missing(x), shippingLabel: SHIP[x.f.shipping] || '', paymentLabel: PAY[x.f.payment] || '' });
+  const view = (x) => ({ ...x, missing: missing(x), shippingLabel: SHIP[x.f.shipping] || '', paymentLabel: PAY[x.f.payment] || '' });
 
   function list(status) {
     return drafts.filter((x) => !status || x.status === status).slice().sort((a, b) => b.updated - a.updated).slice(0, 500).map(view);
@@ -89,9 +94,7 @@ function createDrafts({ dataDir, now = () => Date.now() }) {
     save(); return view(x);
   }
   const counts = () => {
-    const c = Object.fromEntries(STATUSES.map((k) => [k, drafts.filter((x) => x.status === k).length]));
-    c.waiting = drafts.filter((x) => x.status === 'new' && now() - x.updated >= FILLING_MS).length; // badge: left without ordering
-    return c;
+    return Object.fromEntries(STATUSES.map((k) => [k, drafts.filter((x) => x.status === k).length]));
   };
   return { upsert, markOrdered, list, update, counts, flush: () => { clearTimeout(pending); flush(); }, all: () => drafts };
 }

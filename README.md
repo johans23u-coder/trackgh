@@ -5,7 +5,7 @@ The website sends every event (page views, product views, add to cart, checkout,
 well as to Meta, plus the cart of each signed-in customer.
 
 **Dashboard:** Overview (revenue, orders, visitors, conversion, shopping funnel, devices) · Live (who is on the site now) ·
-⚠ Alerts (reused TrxIDs, order spam, copy/phishing sites, bots, password guessing, hacking attempts — with Ban IP) · Guest orders (orders from customers who are not signed in, price-checked with the shop) · Incomplete orders (checkouts where a box was left empty or the customer left without ordering — name, phone, address, cart, what is missing; marked “Ordered” if they finish) · Visitors (every signed-in customer and guest with their IP; **Ban IP**) · Sign-ups (new customers from ads / Facebook / direct / search, and who ordered) · Products (views → cart → orders → revenue) · Sources & ads (Facebook / Google / Instagram / direct and each ad campaign) ·
+⚠ Alerts (reused TrxIDs, order spam, copy/phishing sites, bots, password guessing, hacking attempts — with Ban IP) · Guest orders (orders from customers who are not signed in, price-checked with the shop; **Incomplete**: “Place order” pressed with an empty box — what was filled in, what is empty, the cart; leaves the list if they then order) · Visitors (every signed-in customer and guest with their IP; **Ban IP**) · Sign-ups (new customers from ads / Facebook / direct / search, and who ordered) · Products (views → cart → orders → revenue) · Sources & ads (Facebook / Google / Instagram / direct and each ad campaign) ·
 Carts (each signed-in customer's cart; shopping now / abandoned / ordered, with phone number) · Searches · Event log.
 
 Plain Node.js, no packages. Data: one file per day in `DATA_DIR` (kept `KEEP_DAYS` days).
