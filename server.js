@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const net = require('node:net');
 const { execFile } = require('node:child_process');
 const { createOrders } = require('./orders.js');
+const { createDrafts } = require('./drafts.js');
 const { createAlerts } = require('./alerts.js');
 const { createGhi } = require('./ghi.js');
 
@@ -54,6 +55,7 @@ const CARTS = path.join(CFG.dataDir, 'carts.json');
 const BANS = path.join(CFG.dataDir, 'bans.json');
 const guestOrders = createOrders({ dataDir: CFG.dataDir, backend: CFG.backend });
 const alerts = createAlerts({ dataDir: CFG.dataDir });
+const drafts = createDrafts({ dataDir: CFG.dataDir });
 let ghi = null; // Garnish Hunt Intelligence (created below, once the report helpers exist)
 const clip = (v, n = 200) => (v == null ? undefined : String(v).slice(0, n));
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : undefined);
@@ -532,7 +534,23 @@ const server = http.createServer(async (req, res) => {
       const r = await guestOrders.place(b, { ip, v: b?.v });
       if (r.error) return send(res, r.status || 400, { error: r.error }, cors);
       try { alerts.onGuestOrder(r.order, guestOrders.all()); } catch { /* ignore */ }
+      if (typeof b.d === 'string') drafts.markOrdered(b.d, r.order.no); // its incomplete-order draft is now an order
       return send(res, 200, { id: r.order.no, total: r.order.total }, cors);
+    }
+    // incomplete order: the checkout boxes, sent while the customer types (shown under "Incomplete orders")
+    if (p === '/draft') {
+      const origin = req.headers.origin || '';
+      const okOrigin = CFG.origins.includes(origin);
+      const cors = okOrigin ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin' } : {};
+      if (req.method === 'OPTIONS') return send(res, 204, '', cors);
+      if (req.method !== 'POST') return send(res, 405, 'POST only', cors);
+      if (!okOrigin) { alerts.onUnknownOrigin(origin, clientIp(req), 'A checkout draft'); return send(res, 403, 'origin not allowed'); }
+      const ip = clientIp(req);
+      if (ipBanned(ip)) return send(res, 403, 'Not allowed', cors);
+      if (!allow(`d:${ip}`, 60)) return send(res, 429, 'slow down', cors);
+      let b; try { b = JSON.parse(await readBody(req, 32 * 1024)); } catch { return send(res, 400, 'bad json', cors); }
+      const r = drafts.upsert(b, { ip, v: b?.v });
+      return send(res, r.error ? r.status : 204, '', cors);
     }
     // Garnish Hunt Intelligence events (website GHI tracker)
     if (p === '/g') {
@@ -604,6 +622,14 @@ const server = http.createServer(async (req, res) => {
         const n = alerts.setStatus(am[1], b.status);
         return n === null ? send(res, 400, { error: 'bad status' }) : send(res, 200, { ok: true, changed: n });
       }
+      if (p === '/api/incomplete' && req.method === 'GET') return send(res, 200, { drafts: drafts.list(url.searchParams.get('status') || ''), counts: drafts.counts() });
+      const dm = p.match(/^\/api\/incomplete\/([\w-]{8,64})$/);
+      if (dm && req.method === 'POST') {
+        if (req.headers['x-gh'] !== '1') return send(res, 403, { error: 'bad request' });
+        let b; try { b = JSON.parse(await readBody(req, 8192)); } catch { return send(res, 400, { error: 'bad json' }); }
+        const x = drafts.update(dm[1], { status: b.status, note: b.note });
+        return x ? send(res, 200, x) : send(res, 404, { error: 'not found' });
+      }
       if (p === '/api/orders' && req.method === 'GET') return send(res, 200, { orders: guestOrders.list(url.searchParams.get('status') || ''), counts: guestOrders.counts() });
       const om = p.match(/^\/api\/orders\/(G-\d+)(\/file)?$/);
       if (om && om[2]) {
@@ -646,5 +672,6 @@ const server = http.createServer(async (req, res) => {
 if (require.main === module) {
   if (!CFG.pass) console.warn('⚠ ADMIN_PASSWORD is not set — nobody can log in until it is.');
   server.listen(CFG.port, CFG.host, () => console.log(`gh-tracking on http://${CFG.host}:${CFG.port} (data: ${CFG.dataDir})`));
+  for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { try { drafts.flush(); } catch { /* ignore */ } process.exit(0); }); // keep the last incomplete orders on restart
 }
-module.exports = { server, CFG, collect, flushCarts: () => fs.writeFileSync(CARTS, JSON.stringify(carts)) };
+module.exports = { server, CFG, collect, drafts, flushCarts: () => fs.writeFileSync(CARTS, JSON.stringify(carts)) };
