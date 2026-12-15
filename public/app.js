@@ -93,6 +93,32 @@ const views = {
         <input class="onote" data-note="${esc(o.no)}" placeholder="Note (saved when you leave the box)" value="${esc(o.note || '')}"></div>
     </div>`).join('') : '<div class="box empty">No orders here.</div>'}`;
   },
+  async incomplete() {
+    const st = new URLSearchParams(location.hash.split('?')[1] || '').get('status') || 'new';
+    const d = await api(`incomplete?status=${st === 'all' ? '' : st}`);
+    ibadge(d.counts.waiting);
+    const L = { new: 'Not ordered', called: 'Called', closed: 'Closed', ordered: 'Ordered' };
+    const P = { new: 'warn', called: 'blue', closed: 'bad', ordered: 'ok' };
+    const chip = (k, label, n) => `<a class="chip ${st === k ? 'on' : ''}" href="#incomplete?status=${k}">${label}${n != null ? ` <b>${n}</b>` : ''}</a>`;
+    const btn = (x, k, label, cls = '') => (x.status === k || x.status === 'ordered' ? '' : `<button class="mini ${cls}" data-ist="${esc(k)}" data-id="${esc(x.id)}">${label}</button>`);
+    const who = (x) => x.f.name || x.u?.name || '';
+    const ph = (x) => x.f.phone || x.u?.phone || '';
+    return `<p class="muted small">Customers who started filling in the checkout but did not place the order (a box left empty, or they left the page). Call them to finish the order. Prices are what their screen showed — check them when you enter the order.</p>
+    <div class="chips">${chip('new', 'Not ordered', d.counts.new)}${chip('called', 'Called', d.counts.called)}${chip('closed', 'Closed', d.counts.closed)}${chip('ordered', 'Ordered later', d.counts.ordered)}${chip('all', 'All')}</div>
+    ${d.drafts.length ? d.drafts.map((x) => `<div class="ocard ${x.status === 'new' ? '' : x.status === 'called' ? 'confirmed' : x.status === 'ordered' ? 'entered' : 'cancelled'}">
+      <div class="ohead"><div>${x.filling ? '<span class="pill blue">● Still filling in</span>' : `<span class="pill ${P[x.status]}">${L[x.status]}</span>`}${x.order ? ` <a href="#orders?status=all"><b>${esc(x.order)}</b></a>` : ''}${x.u ? ' <span class="pill blue">Signed in</span>' : ' <span class="pill">Guest</span>'}<br><small class="muted">started ${when(x.at)} · last change ${ago(x.updated)}</small></div><div class="r">${x.total ? `<b class="ototal">~${tk(x.total)}</b><br>` : ''}<small class="muted">${esc(x.paymentLabel)}</small></div></div>
+      ${x.missing.length && x.status !== 'ordered' ? `<div class="small" style="margin:6px 0">Missing: ${x.missing.map((m) => `<span class="pill bad">${esc(m)}</span>`).join(' ')}</div>` : ''}
+      <div class="ogrid">
+        <div><small class="muted">Customer</small><br>${who(x) ? `<b>${esc(who(x))}</b>` : '<span class="muted">(no name)</span>'}<br>${ph(x) ? `<a href="tel:${esc(ph(x))}">${esc(ph(x))}</a>` : '<span class="muted">(no phone)</span>'}</div>
+        <div><small class="muted">Address${x.shippingLabel ? ` · ${esc(x.shippingLabel)}` : ''}</small><br>${x.f.address ? esc(x.f.address) : '<span class="muted">(empty)</span>'}${x.f.landmark ? `<br><small>Landmark: ${esc(x.f.landmark)}</small>` : ''}</div>
+        ${x.f.sender || x.f.txid ? `<div><small class="muted">Payment</small><br>${x.f.sender ? `From <b>${esc(x.f.sender)}</b><br>` : ''}${x.f.txid ? `TrxID <code>${esc(x.f.txid)}</code>` : ''}</div>` : ''}
+        <div><small class="muted">IP</small><br><code>${esc(x.ip || '')}</code>${x.f.coupon ? `<br><small>Coupon: ${esc(x.f.coupon)}</small>` : ''}</div>
+      </div>
+      <div class="olines">${x.items.map((i) => `<div class="ci">${i.image ? `<img src="${esc(i.image)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'noimg'}))">` : '<span class="noimg"></span>'}<div style="flex:1"><b>${esc(i.name || `#${i.productId}`)}</b><br><small class="muted">id ${esc(i.productId)}${[i.shade, i.size].filter(Boolean).map((v) => ` · ${esc(v)}`).join('')}</small></div><div class="r">${i.quantity} × ${tk(i.price)}</div></div>`).join('')}</div>
+      <div class="oacts">${btn(x, 'called', '📞 Called')}${btn(x, 'closed', 'Close', 'bad')}${btn(x, 'new', 'Back to not ordered')}
+        <input class="onote" data-inote="${esc(x.id)}" placeholder="Note (saved when you leave the box)" value="${esc(x.note || '')}"></div>
+    </div>`).join('') : '<div class="box empty">Nothing here.</div>'}`;
+  },
   async visitors() {
     const q = new URLSearchParams(location.hash.split('?')[1] || '').get('q') || '';
     const d = await api(`visitors?q=${encodeURIComponent(q)}`);
@@ -198,12 +224,15 @@ function abadge(n) { const b = document.getElementById('abadge'); if (!b) return
 async function pollAlerts() { try { const r = await fetch('/api/alerts?status=new'); if (r.ok) abadge((await r.json()).counts.new); } catch { /* ignore */ } }
 pollAlerts(); setInterval(pollAlerts, 60000);
 pollOrders(); setInterval(pollOrders, 60000);
+function ibadge(n) { const b = document.getElementById('ibadge'); if (!b) return; b.hidden = !n; b.textContent = n || ''; }
+async function pollIncomplete() { try { const r = await fetch('/api/incomplete?status=new'); if (r.ok) ibadge((await r.json()).counts.waiting); } catch { /* ignore */ } }
+pollIncomplete(); setInterval(pollIncomplete, 60000);
 let timer;
 async function render() {
   clearTimeout(timer);
   const tab = (location.hash.slice(1).split('?')[0]) || 'overview';
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.t === tab));
-  $range.disabled = ['live', 'carts', 'events'].includes(tab);
+  $range.disabled = ['live', 'carts', 'events', 'incomplete'].includes(tab);
   try { $view.innerHTML = await (views[tab] || views.overview)(); } catch (e) { if (e.message !== 'login') $view.innerHTML = '<p class="pad">Could not load — try again.</p>'; }
   if (tab === 'visitors' || tab === 'alerts') wireVisitors();
   if (tab === 'alerts') {
@@ -219,9 +248,16 @@ async function render() {
     }));
     $view.querySelectorAll('[data-note]').forEach((i) => i.addEventListener('change', () => fetch(`/api/orders/${i.dataset.note}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ note: i.value }) })));
   }
+  if (tab === 'incomplete') {
+    $view.querySelectorAll('[data-ist]').forEach((b) => b.addEventListener('click', async () => {
+      const r = await fetch(`/api/incomplete/${b.dataset.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ status: b.dataset.ist }) });
+      if (r.ok) render(); else alert('Not saved');
+    }));
+    $view.querySelectorAll('[data-inote]').forEach((i) => i.addEventListener('change', () => fetch(`/api/incomplete/${i.dataset.inote}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify({ note: i.value }) })));
+  }
   if (tab === 'events') document.getElementById('ef')?.addEventListener('submit', (ev) => { ev.preventDefault(); location.hash = `events?${new URLSearchParams(new FormData(ev.target))}`; });
   if (tab === 'live' || tab === 'carts') timer = setTimeout(render, 15000);
-  if ((tab === 'orders' && !document.querySelector('.onote:focus')) || tab === 'alerts') timer = setTimeout(render, 60000);
+  if (((tab === 'orders' || tab === 'incomplete') && !document.querySelector('.onote:focus')) || tab === 'alerts') timer = setTimeout(render, 60000);
 }
 async function banCall(body) {
   const r = await fetch('/api/bans', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GH': '1' }, body: JSON.stringify(body) });
